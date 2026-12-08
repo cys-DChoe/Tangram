@@ -75,8 +75,10 @@ final class Tiler {
         var nc: Character, nr: Character
         if let c = col, let r = row, c != "F", r == "F", vertical { nc = c; nr = want }            // 왼/오 반쪽 → 1/4
         else if let c = col, let r = row, c == "F", r != "F", !vertical { nc = want; nr = r }      // 위/아래 반쪽 → 1/4
-        else if let c = col, let r = row, c != "F", r != "F" {                                     // 1/4 → 옆 칸, 같은 쪽이면 반쪽으로
-            if vertical { nc = c; nr = (want == r) ? "F" : want } else { nr = r; nc = (want == c) ? "F" : want }
+        else if let c = col, let r = row, c != "F", r != "F" {                                     // 1/4 → 옆 칸, 막힌 쪽이면 그쪽 반쪽(좌/우)으로
+            if vertical { nc = c; nr = (want == r) ? "F" : want }
+            else if want == c { nc = c; nr = "F" }                                                 // 예: 오른쪽 위 1/4 에서 → → 오른쪽 반
+            else { nc = want; nr = r }
         } else if vertical { nc = "F"; nr = want } else { nc = want; nr = "F" }                    // 그 외 → 반쪽
 
         let target = CGRect(x: nc == "R" ? vf.minX + hw : vf.minX, y: nr == "B" ? vf.minY + hh : vf.minY,

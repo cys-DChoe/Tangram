@@ -178,6 +178,7 @@ if args.contains("--pair") {
     if let p = Divider.findPair() { print("pair vertical=\(p.vertical) seam=\(p.seam) gap=\(p.gap) span=\(p.span) a=\(p.first.frame) b=\(p.second.frame)") } else { print("no pair") }
     exit(0)
 }
+Updater.finishIfRelaunched(args)
 let delegate = AppDelegate()
 app.delegate = delegate
 app.setActivationPolicy(.accessory)

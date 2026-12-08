@@ -69,7 +69,15 @@ final class Updater {
             let result: String?
             if let file, err == nil { result = self.replace(withDMG: file) } else { result = "다운로드 실패" }
             DispatchQueue.main.async {
-                if let e = result { self.state = .failed(e) }   // 성공이면 이미 재시작 중
+                guard let e = result else { return }   // 성공이면 새 버전으로 바뀌는 중
+                Updater.log("failed: \(e)")
+                self.state = .failed(e)
+                let a = NSAlert(); a.messageText = "Tangram 업데이트 실패"; a.informativeText = e
+                a.addButton(withTitle: "확인"); a.addButton(withTitle: "릴리스 페이지 열기")
+                NSApp.activate(ignoringOtherApps: true)
+                if a.runModal() == .alertSecondButtonReturn {
+                    NSWorkspace.shared.open(URL(string: "https://github.com/\(Updater.repo)/releases/latest")!)
+                }
             }
         }.resume()
     }
@@ -86,6 +94,11 @@ final class Updater {
     /// dmg 를 열어 새 앱을 꺼내고, 서명 확인 후 지금 앱 자리에 바꿔 넣고 다시 켬. 실패하면 이유를 돌려줌
     private func replace(withDMG dmg: URL) -> String? {
         let fm = FileManager.default
+        // 격리된 채로 dmg·다운로드 폴더에서 켠 앱은 macOS 가 읽기 전용 임시 위치에서 실행시켜서 바꿔 끼울 수 없음
+        if Bundle.main.bundlePath.contains("/AppTranslocation/") {
+            return "Tangram 을 Applications 폴더로 옮긴 뒤 다시 켜야 업데이트할 수 있음"
+        }
+        Updater.log("install \(latest?.version ?? "?") into \(Bundle.main.bundlePath)")
         let work = fm.temporaryDirectory.appendingPathComponent("tangram-update-\(UUID().uuidString)")
         let mount = work.appendingPathComponent("mnt")
         try? fm.createDirectory(at: mount, withIntermediateDirectories: true)
@@ -109,19 +122,51 @@ final class Updater {
         }
         sh(["/usr/bin/xattr", "-dr", "com.apple.quarantine", staged.path])
 
-        // 이 앱이 끝난 뒤 바꿔 넣고 다시 켜는 작은 스크립트
-        let script = """
-        while kill -0 \(getpid()) 2>/dev/null; do sleep 0.1; done
-        rm -rf "\(me.path).old"
-        mv "\(me.path)" "\(me.path).old" && mv "\(staged.path)" "\(me.path)" && rm -rf "\(me.path).old"
-        [ -d "\(me.path)" ] || mv "\(me.path).old" "\(me.path)"
-        open "\(me.path)"
-        rm -rf "\(work.path)"
-        """
-        let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sh"); p.arguments = ["-c", script]
-        do { try p.run() } catch { return "설치 스크립트 실행 실패" }
+        // 바꿔 끼우기는 앱이 켜져 있는 동안 여기서 함. 실패하면 꺼지지 않고 이유를 보여 줌
+        // (예전엔 꺼진 뒤 작은 스크립트가 바꾸고 다시 켰는데, 그게 막히면 '꺼지고 안 켜짐'이 됐음)
+        let old = work.appendingPathComponent("old-Tangram.app")
+        do { try fm.moveItem(at: me, to: old) } catch {
+            Updater.log("move current failed: \(error)")
+            return "macOS 가 앱 교체를 막음 — 시스템 설정 → 개인정보 보호 및 보안 → 앱 관리에서 Tangram 을 켜 주세요"
+        }
+        do { try fm.moveItem(at: staged, to: me) } catch {
+            Updater.log("move new failed: \(error)")
+            try? fm.moveItem(at: old, to: me)
+            return "새 버전 넣기 실패 — 앱 관리 권한을 확인해 주세요"
+        }
+        Updater.log("replaced \(me.path) with \(latest?.version ?? "?")")
+
+        // 새 버전을 먼저 띄우고(지금 앱이 끝날 때까지 기다리게 함) 지금 앱은 종료
+        let sem = DispatchSemaphore(value: 0)
+        var launchError: Error?
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.createsNewApplicationInstance = true
+        cfg.activates = false
+        cfg.arguments = ["--after-update", String(getpid()), work.path]
+        NSWorkspace.shared.openApplication(at: me, configuration: cfg) { _, e in launchError = e; sem.signal() }
+        _ = sem.wait(timeout: .now() + 10)
+        if let e = launchError {
+            Updater.log("relaunch failed: \(e)")
+            return "새 버전은 설치됨 — 직접 다시 켜 주세요"
+        }
         DispatchQueue.main.async { NSApp.terminate(nil) }
         return nil
+    }
+
+    static let logURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Tangram-update.log")
+    static func log(_ s: String) {
+        let d = Data("\(Date()) \(s)\n".utf8)
+        if let h = try? FileHandle(forWritingTo: logURL) { h.seekToEndOfFile(); h.write(d); try? h.close() } else { try? d.write(to: logURL) }
+    }
+
+    /// 업데이트로 새로 켜졌을 때: 이전 앱이 끝날 때까지 기다리고(단축키 겹침 방지) 남은 임시 파일을 지움
+    static func finishIfRelaunched(_ args: [String]) {
+        guard let i = args.firstIndex(of: "--after-update"), i + 2 < args.count, let pid = pid_t(args[i + 1]) else { return }
+        let deadline = Date().addingTimeInterval(8)
+        while kill(pid, 0) == 0 && Date() < deadline { usleep(50_000) }
+        let work = args[i + 2]
+        if work.contains("tangram-update-") { try? FileManager.default.removeItem(atPath: work) }
+        log("relaunched \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] ?? "?")")
     }
 
     var menuTitle: String {

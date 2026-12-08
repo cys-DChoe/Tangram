@@ -17,7 +17,11 @@ final class Tiler {
     private var recent: [(win: AXUIElement, target: CGRect, at: Date)] = []
     // 되돌리기용: 처음 배치하기 전 크기
     fileprivate var saved: [(win: AXUIElement, frame: CGRect, tiled: CGRect)] = []
-    fileprivate var dragMotion: SpringMotion { Tiler.dragMotionShared }
+    /// 끌면서 원래 크기로 돌리는 중인 창 (손 뗄 때 크기 확인용)
+    fileprivate var dragWriter: DragWriter?
+    fileprivate var lastDragCheck: CFTimeInterval = 0
+    fileprivate var dragTrace: Tracer.Session?
+    fileprivate var restoreTarget: (win: AXUIElement, wid: CGWindowID, size: CGSize)?
     fileprivate var dragCandidate: (win: AXUIElement, wid: CGWindowID, start: CGRect, original: CGRect)?
     private let outline = Outline()
     // 창마다 마지막 동작 번호. 늦게 도착한 확인·보정·재시도가 더 새 동작을 덮어쓰지 않게 함
@@ -178,12 +182,17 @@ final class Tiler {
         let resize = !(abs(from.width - to.width) < 1 && abs(from.height - to.height) < 1)
         enhancedOff(t)
         let writer = AXWriter(win: t.win, from: from, resize: resize)
+        let tr = Tracer.session("배치 \(NSRunningApplication(processIdentifier: t.pid)?.localizedName ?? "?") \(Geo.short(from)) → \(Geo.short(to))")
+        writer.trace = tr
         liveMotion.run(step: { [self] p in
             guard isCurrent(t.win, token) else { return }
-            writer.submit(SpringMotion.lerpPixel(from, to, p))
+            let r = SpringMotion.lerpPixel(from, to, p)
+            tr?.frame(String(format: "p %.3f ", p) + Geo.short(r), ax: 0)
+            writer.submit(r)
         }, done: { [self] in
             // 보내 둔 값이 다 들어간 뒤에 마무리
             writer.finish { [self] in
+                tr?.end(isCurrent(t.win, token) ? "" : "(다른 동작에 밀림)")
                 enhancedRestore(t)
                 if isCurrent(t.win, token) { place(t, to, token: token) }
             }
@@ -250,6 +259,7 @@ final class AXWriter {
     private var last: CGRect
     private let win: AXUIElement
     private let resize: Bool
+    var trace: Tracer.Session?
 
     init(win: AXUIElement, from: CGRect, resize: Bool) { self.win = win; self.last = from; self.resize = resize }
 
@@ -269,11 +279,14 @@ final class AXWriter {
             pending = nil
             lock.unlock()
             if r == last { continue }
-            if resize {
-                // 줄어드는 중엔 크기 먼저, 커지는 중엔 위치 먼저 (화면 끝에서 잘리지 않게)
-                if r.width * r.height < last.width * last.height { AX.setSize(win, r.size); AX.setPos(win, r.origin) }
-                else { AX.setPos(win, r.origin); AX.setSize(win, r.size) }
-            } else { AX.setPos(win, r.origin) }
+            let ms = Tracer.ms {
+                if resize {
+                    // 줄어드는 중엔 크기 먼저, 커지는 중엔 위치 먼저 (화면 끝에서 잘리지 않게)
+                    if r.width * r.height < last.width * last.height { AX.setSize(win, r.size); AX.setPos(win, r.origin) }
+                    else { AX.setPos(win, r.origin); AX.setSize(win, r.size) }
+                } else { AX.setPos(win, r.origin) }
+            }
+            if let tr = trace { DispatchQueue.main.async { tr.note(String(format: "  앱에 씀 %5.1fms ", ms) + Geo.short(r) + (ms > 8 ? "  ← 느림" : "")) } }
             last = r
         }
     }
@@ -284,9 +297,12 @@ final class AXWriter {
     }
 }
 
-// MARK: 끌어서 옮기면 원래 크기로 (스프링 애니메이션)
-// Tangram 으로 배치해 둔 창의 제목 막대를 마우스·트랙패드로 끌기 시작하면, 배치 전 크기로 돌아감.
-// 커서가 창의 같은 비율 위치에 있도록 가로 위치를 맞춰서, 잡은 자리가 손에서 벗어나지 않게 함.
+// MARK: 끌어서 옮기면 원래 크기로
+// Tangram 으로 배치해 둔 창을 끌기 시작하면, 끄는 동안 macOS 기본(fn+Ctrl 타일)처럼 커서를 중심으로 원래 크기로 부드럽게 돌아감.
+// 끄는 동안 macOS 는 마우스가 움직인 만큼 창을 조금씩 옮김(상대 이동). 그래서 위치를 절대값으로 덮어쓰면 둘이 싸워 버벅임(0.3.8).
+// → 매 프레임 크기만 바꾸고 위치는 macOS 끌기에 맡김. 크기를 줄여도 왼쪽 위가 그대로라 잡은 자리(제목 막대)가 커서 밑에 남음.
+//   잡은 자리가 줄어든 창 밖으로 나갈 때만(오른쪽 끝을 잡았을 때) 그만큼만 옮김.
+//   앱에 쓰는 일은 메인 스레드 밖에서 (Finder 는 크기+위치 한 번에 20ms 넘게 걸려서 메인에서 하면 프레임이 밀리고 흔들렸음 — 기록으로 확인)
 extension Tiler {
     static let dragMotionShared = SpringMotion()
 
@@ -295,8 +311,10 @@ extension Tiler {
             guard let self, Prefs.restoreOnDrag else { return }
             switch e.type {
             case .leftMouseDown: self.dragBegan()
-            case .leftMouseDragged: self.dragMoved()
-            default: self.dragCandidate = nil
+            case .leftMouseDragged:
+                self.dragMoved()
+            default:
+                self.dragCandidate = nil; self.dragReleased()
             }
         }
     }
@@ -305,47 +323,140 @@ extension Tiler {
     private func dragBegan() {
         dragCandidate = nil
         let m = Geo.mouseAX()
-        guard let i = saved.lastIndex(where: { $0.tiled.insetBy(dx: -2, dy: -2).contains(m) }) else { return }
-        var pid: pid_t = 0
-        AXUIElementGetPid(saved[i].win, &pid)
-        // 맨 앞 일반 창이 그 창이어야 함
+        guard saved.contains(where: { $0.tiled.insetBy(dx: -2, dy: -2).contains(m) }) else { return }
+        // 누른 자리의 맨 앞 일반 창
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
               let top = list.first(where: { d in
                   (d[kCGWindowLayer as String] as? Int) == 0 &&
                   ((d[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }?.contains(m) ?? false)
               }),
-              (top[kCGWindowOwnerPID as String] as? pid_t) == pid,
               let bd = top[kCGWindowBounds as String] as? NSDictionary, let f = CGRect(dictionaryRepresentation: bd),
-              Geo.same(f, saved[i].tiled, tol: 24),             // 아직 배치한 자리 그대로일 때만
               let n = top[kCGWindowNumber as String] as? Int else { return }
+        // 기억해 둔 창 중 그 창(창 번호가 같은 것). 같은 앱 창 두 개가 같은 자리에 있어도 엉뚱한 창을 줄이지 않게
+        guard let i = saved.lastIndex(where: { AX.windowNumber($0.win) == CGWindowID(n) }),
+              Geo.same(f, saved[i].tiled, tol: 24) else { return }   // 아직 배치한 자리 그대로일 때만
         dragCandidate = (saved[i].win, CGWindowID(n), f, saved[i].frame)
     }
 
-    /// 끄는 중: 크기는 그대로인데 위치가 움직이기 시작하면(= 창 옮기기, 가장자리로 크기 조절이 아님) 원래 크기로
+    /// 끄는 중: 크기는 그대로인데 위치가 움직이기 시작하면(= 창 옮기기, 가장자리로 크기 조절이 아님) 바로 원래 크기로 줄이기 시작
     private func dragMoved() {
-        guard let c = dragCandidate, let f = WS.frame(c.wid) else { return }
+        guard let c = dragCandidate else { return }
+        // 배치한 창 안에서 글자를 고르는 등 끌기 이벤트가 많을 때 창 목록을 매번 읽지 않게 30ms 에 한 번만
+        let now = CACurrentMediaTime()
+        if now - lastDragCheck < 0.03 { return }
+        lastDragCheck = now
+        guard let f = WS.frame(c.wid) else { return }
         let moved = abs(f.minX - c.start.minX) > 2 || abs(f.minY - c.start.minY) > 2
         let sameSize = abs(f.width - c.start.width) < 2 && abs(f.height - c.start.height) < 2
         if !sameSize { dragCandidate = nil; return }            // 가장자리를 끌어 크기 조절 중 → 건드리지 않음
         guard moved else { return }
         dragCandidate = nil
         let m = Geo.mouseAX()
-        let ratio = f.width > 0 ? (m.x - f.minX) / f.width : 0.5   // 커서가 창 가로의 같은 비율 위치에 오도록
-        let from = f.size, size = c.original.size
-        let grabY = m.y - f.minY
         if let i = saved.lastIndex(where: { CFEqual($0.win, c.win) }) { saved.remove(at: i) }
-        // 같은 스프링으로 크기를 바꾸면서, 매 프레임 지금 커서 위치에 맞춰 창 위치를 잡음
-        let writer = AXWriter(win: c.win, from: f, resize: true)
-        func frameAt(_ p: Double) -> CGRect {
+        var pid: pid_t = 0
+        AXUIElementGetPid(c.win, &pid)
+        let app = AXUIElementCreateApplication(pid)
+        let from = f.size, to = c.original.size
+        let grabX = m.x - f.minX, grabY = m.y - f.minY           // 창 왼쪽 위에서 커서까지 (제목 막대에서 잡은 자리)
+        restoreTarget = (c.win, c.wid, to)
+        dlog("drag restore start \(from) → \(to)")
+        let tr = Tracer.session(String(format: "끌기 복원 %@ %.0fx%.0f → %.0fx%.0f 잡은 자리 %.0f,%.0f",
+                                       NSRunningApplication(processIdentifier: pid)?.localizedName ?? "?", from.width, from.height, to.width, to.height, grabX, grabY))
+        dragTrace = tr
+        let writer = DragWriter(win: c.win, wid: c.wid, from: from, grabX: grabX, grabY: grabY, trace: tr)
+        dragWriter = writer
+
+        if Prefs.animMs <= 0 { writer.submit(to); return }
+        let enhanced = AX.attr(app, "AXEnhancedUserInterface") as? Bool ?? false
+        if enhanced { AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse) }
+        Tiler.dragMotionShared.run(step: { p in
             let k = CGFloat(p)
-            let w = (from.width + (size.width - from.width) * k).rounded()
-            let h = (from.height + (size.height - from.height) * k).rounded()
-            let mm = Geo.mouseAX()
-            // 세로는 처음 잡은 높이(제목 막대 안 위치)를 그대로 유지 → 끄는 손을 그대로 따라감
-            return CGRect(x: (mm.x - ratio * w).rounded(), y: (mm.y - grabY).rounded(), width: w, height: h)
-        }
-        if Prefs.animMs <= 0 { writer.submit(frameAt(1)); return }
-        dragMotion.run(step: { p in writer.submit(frameAt(p)) }, done: { writer.submit(frameAt(1)) })
-        dlog("drag restore to \(size)")
+            writer.submit(CGSize(width: (from.width + (to.width - from.width) * k).rounded(),
+                                 height: (from.height + (to.height - from.height) * k).rounded()))
+        }, done: { [self] in
+            writer.finish { [self] in
+                if enhanced { AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue) }
+                dragTrace?.note("스프링 끝")
+            }
+        })
     }
+
+    /// 손을 뗐을 때: 혹시 크기가 덜 맞았으면 그 자리에서 크기만 맞춤.
+    /// 단 지금 크기가 우리가 마지막으로 쓴 크기와 다르면 다른 쪽(macOS 끝 타일·채우기, 앱 자체)이 바꾼 것이니 그대로 둠
+    private func dragReleased() {
+        guard let r = restoreTarget else { return }
+        restoreTarget = nil
+        let tr = dragTrace, writer = dragWriter; dragTrace = nil; dragWriter = nil
+        writer?.released = true
+        tr?.note("손 뗌")
+        func near(_ a: CGSize, _ b: CGSize) -> Bool { abs(a.width - b.width) < 2 && abs(a.height - b.height) < 2 }
+        func fix(_ n: Int) {
+            guard let f = WS.frame(r.wid) else { tr?.end("(창 못 찾음)"); return }
+            if near(f.size, r.size) { tr?.end("최종 " + Geo.short(f)); return }
+            if let w = writer, !near(f.size, w.lastWritten) { tr?.end("다른 쪽이 크기를 바꿔서 그대로 둠 " + Geo.short(f)); return }
+            dlog("release fix \(n) got \(f.size)")
+            tr?.note("크기 다시 맞춤 \(n): " + Geo.short(f))
+            if n >= 3 { tr?.end("(크기 못 맞춤)") }
+            AX.setSize(r.win, r.size)
+            if n < 3 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { fix(n + 1) } }
+        }
+        // 스프링이 아직 도는 중이면 끝난 뒤 확인
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.05, Prefs.animMs / 1000 + 0.05)) { fix(0) }
+    }
+}
+
+/// 끄는 동안 크기를 앱에 보내는 일: 메인 스레드 밖, 가장 최신 값만.
+/// 위치는 잡은 자리가 줄어든 창 안에 있으면 안 건드림 (macOS 끌기와 싸우지 않게).
+final class DragWriter {
+    private static let queue = DispatchQueue(label: "tangram.dragwriter", qos: .userInteractive)
+    private let lock = NSLock()
+    private var pending: CGSize?
+    private var busy = false
+    private var last: CGSize
+    private var _released = false
+    /// 손을 뗐으면 위치는 더 안 씀 (남은 프레임 동안 창이 커서를 따라가지 않게). 크기는 끝까지 씀
+    var released: Bool { get { lock.lock(); defer { lock.unlock() }; return _released } set { lock.lock(); _released = newValue; lock.unlock() } }
+    /// 마지막으로 앱에 쓴 크기 (손 뗌 보정이 "우리가 쓴 값 그대로인지" 볼 때)
+    var lastWritten: CGSize { lock.lock(); defer { lock.unlock() }; return last }
+    private let win: AXUIElement, wid: CGWindowID
+    private let grabX: CGFloat, grabY: CGFloat
+    private let trace: Tracer.Session?
+    static let margin: CGFloat = 40       // 커서가 창 오른쪽 끝에서 이만큼은 안쪽에 있게
+
+    init(win: AXUIElement, wid: CGWindowID, from: CGSize, grabX: CGFloat, grabY: CGFloat, trace: Tracer.Session?) {
+        self.win = win; self.wid = wid; last = from; self.grabX = grabX; self.grabY = grabY; self.trace = trace
+    }
+
+    func submit(_ s: CGSize) {
+        lock.lock(); pending = s; let start = !busy; if start { busy = true }; lock.unlock()
+        if start { DragWriter.queue.async { self.drain() } }
+    }
+
+    private func drain() {
+        while true {
+            lock.lock()
+            guard let s = pending else { busy = false; lock.unlock(); return }
+            pending = nil; lock.unlock()
+            lock.lock(); let same = s == last, rel = _released; lock.unlock()
+            if same { continue }
+            // 잡은 자리가 창 밖으로 나가면 그만큼만 옮김 (커서 위치는 이벤트에서 바로 읽음 — 스레드 상관없음)
+            let gx = min(grabX, s.width - DragWriter.margin)
+            var moved: CGPoint?
+            let ms = Tracer.ms {
+                if !rel, gx < grabX - 0.5, let m = CGEvent(source: nil)?.location {
+                    let p = CGPoint(x: (m.x - gx).rounded(), y: (m.y - grabY).rounded())
+                    AX.setSize(win, s); AX.setPos(win, p); moved = p
+                } else { AX.setSize(win, s) }
+            }
+            lock.lock(); last = s; lock.unlock()
+            if let tr = trace {
+                let m = CGEvent(source: nil)?.location ?? .zero, f = WS.frame(wid) ?? .zero
+                let what = String(format: "크기 %.0fx%.0f%@ 실제 %@ 커서-창 %.0f,%.0f", s.width, s.height,
+                                  moved.map { String(format: " 위치 %.0f,%.0f", $0.x, $0.y) } ?? "", Geo.short(f), m.x - f.minX, m.y - f.minY)
+                DispatchQueue.main.async { tr.frame(what, ax: ms) }
+            }
+        }
+    }
+
+    func finish(_ done: @escaping () -> Void) { DragWriter.queue.async { DispatchQueue.main.async(execute: done) } }
 }

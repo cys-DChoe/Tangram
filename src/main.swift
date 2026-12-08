@@ -118,8 +118,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         div.target = self; div.state = Prefs.divider ? .on : .off; menu.addItem(div)
         menu.addItem(.separator())
         let up = NSMenuItem(title: Updater.shared.menuTitle, action: #selector(updateNow), keyEquivalent: "")
-        up.target = self; up.isEnabled = Updater.shared.state != .checking && Updater.shared.state != .installing; menu.addItem(up)
-        let au = NSMenuItem(title: "자동 업데이트", action: #selector(toggleAutoUpdate), keyEquivalent: "")
+        up.target = self; up.isEnabled = Updater.shared.menuEnabled; menu.addItem(up)
+        let au = NSMenuItem(title: "자동으로 업데이트 확인", action: #selector(toggleAutoUpdate), keyEquivalent: "")
         au.target = self; au.state = Updater.auto ? .on : .off; menu.addItem(au)
         let tr = NSMenuItem(title: "움직임 기록 (문제 확인용)", action: #selector(toggleTrace), keyEquivalent: "")
         tr.target = self; tr.state = Tracer.enabled ? .on : .off; menu.addItem(tr)
@@ -138,9 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func speedPreset(_ i: NSMenuItem) { Prefs.animMs = Double(i.tag) }
     @objc func toggleOutline() { Prefs.liveMove.toggle() }
     @objc func toggleDragRestore() { Prefs.restoreOnDrag.toggle() }
-    @objc func updateNow() {
-        if case .available = Updater.shared.state { Updater.shared.install() } else { Updater.shared.check(userInitiated: true) }
-    }
+    @objc func updateNow() { Updater.shared.menuAction() }   // 새 버전이 있으면 안내 창, 아니면 바로 확인
     @objc func toggleAutoUpdate() { Updater.auto.toggle() }
     @objc func toggleTrace() {
         Tracer.enabled.toggle()

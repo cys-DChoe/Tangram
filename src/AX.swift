@@ -4,6 +4,7 @@ import AppKit
 import ApplicationServices
 
 enum Geo {
+    static func short(_ r: CGRect) -> String { "\(Int(r.minX)),\(Int(r.minY)) \(Int(r.width))x\(Int(r.height))" }
     static var H0: CGFloat { NSScreen.screens.first?.frame.height ?? 0 }
     static func toAX(_ r: NSRect) -> CGRect { CGRect(x: r.minX, y: H0 - r.maxY, width: r.width, height: r.height) }
     static func toCocoa(_ r: CGRect) -> NSRect { NSRect(x: r.minX, y: H0 - r.maxY, width: r.width, height: r.height) }
@@ -22,7 +23,15 @@ enum Geo {
     }
 }
 
+/// AX 창 → 창 번호 (비공개 함수, 읽기만). 여러 창 관리 앱이 쓰는 것
+@_silgen_name("_AXUIElementGetWindow")
+private func _AXUIElementGetWindow(_ el: AXUIElement, _ wid: UnsafeMutablePointer<CGWindowID>) -> AXError
+
 enum AX {
+    static func windowNumber(_ w: AXUIElement) -> CGWindowID? {
+        var wid: CGWindowID = 0
+        return _AXUIElementGetWindow(w, &wid) == .success && wid != 0 ? wid : nil
+    }
     static func attr(_ e: AXUIElement, _ a: String) -> CFTypeRef? {
         var v: CFTypeRef?
         return AXUIElementCopyAttributeValue(e, a as CFString, &v) == .success ? v : nil

@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HotKeys.registerAll(run)
         Divider.shared.start()
         watchRivals()
+        Updater.shared.start()
         // 권한을 켜면 아이콘 경고가 사라지게 가끔 확인
         Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.updateIcon() }
         if !AXIsProcessTrusted() {
@@ -115,6 +116,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let div = NSMenuItem(title: "중간 바", action: #selector(toggleDivider), keyEquivalent: "")
         div.target = self; div.state = Prefs.divider ? .on : .off; menu.addItem(div)
         menu.addItem(.separator())
+        let up = NSMenuItem(title: Updater.shared.menuTitle, action: #selector(updateNow), keyEquivalent: "")
+        up.target = self; up.isEnabled = Updater.shared.state != .checking && Updater.shared.state != .installing; menu.addItem(up)
+        let au = NSMenuItem(title: "자동 업데이트", action: #selector(toggleAutoUpdate), keyEquivalent: "")
+        au.target = self; au.state = Updater.auto ? .on : .off; menu.addItem(au)
+        menu.addItem(.separator())
         let s = NSMenuItem(title: "설정… (단축키)", action: #selector(openSettings), keyEquivalent: ","); s.target = self; menu.addItem(s)
         menu.addItem(NSMenuItem(title: "종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
@@ -128,6 +134,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc func speedPreset(_ i: NSMenuItem) { Prefs.animMs = Double(i.tag) }
     @objc func toggleOutline() { Prefs.liveMove.toggle() }
+    @objc func updateNow() {
+        if case .available = Updater.shared.state { Updater.shared.install() } else { Updater.shared.check(userInitiated: true) }
+    }
+    @objc func toggleAutoUpdate() { Updater.auto.toggle() }
     @objc func toggleNative() { Prefs.preferNative.toggle() }
     @objc func toggleDivider() { Prefs.divider.toggle(); Divider.shared.scan() }
     @objc func openSettings() { settings.show() }

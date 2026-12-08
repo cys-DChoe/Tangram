@@ -104,6 +104,11 @@ enum Prefs {
         get { store.object(forKey: "liveMove") as? Bool ?? true }
         set { store.set(newValue, forKey: "liveMove") }
     }
+    /// Tangram 으로 배치한 창을 끌어서 옮기면 배치 전 크기로 돌아감
+    static var restoreOnDrag: Bool {
+        get { store.object(forKey: "restoreOnDrag") as? Bool ?? true }
+        set { store.set(newValue, forKey: "restoreOnDrag") }
+    }
     static var divider: Bool {
         get { store.object(forKey: "divider") as? Bool ?? true }
         set { store.set(newValue, forKey: "divider") }

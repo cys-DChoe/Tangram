@@ -16,7 +16,8 @@ final class Tiler {
     // 연달아 누를 때: 스프링으로 움직이는 도중엔 창 위치가 중간값이라, 0.6초 안의 마지막 목표를 현재 위치로 봄
     private var recent: [(win: AXUIElement, target: CGRect, at: Date)] = []
     // 되돌리기용: 처음 배치하기 전 크기
-    private var saved: [(win: AXUIElement, frame: CGRect, tiled: CGRect)] = []
+    fileprivate var saved: [(win: AXUIElement, frame: CGRect, tiled: CGRect)] = []
+    fileprivate var dragCandidate: (win: AXUIElement, wid: CGWindowID, start: CGRect, original: CGRect)?
     private let outline = Outline()
     // 창마다 마지막 동작 번호. 늦게 도착한 확인·보정·재시도가 더 새 동작을 덮어쓰지 않게 함
     private var seq = 0
@@ -131,6 +132,7 @@ final class Tiler {
     private func go(_ t: AX.Target, from: CGRect, to: CGRect, remember rem: Bool = true) -> Int? {
         if Geo.same(from, to, tol: 2) { return nil }
         if rem { remember(t.win, from: from, to: to) }
+        else if let i = savedIndex(t.win) { saved[i].tiled = to }   // 모니터 이동 등: 기억한 원래 크기는 두고 배치 자리만 갱신
         recent.append((t.win, to, Date()))
         let token = newToken(t.win)
         if Tracer.enabled {
@@ -278,5 +280,60 @@ final class AXWriter {
     /// 지금까지 보낸 값이 다 처리된 뒤 메인 스레드에서 done
     func finish(_ done: @escaping () -> Void) {
         AXWriter.queue.async { DispatchQueue.main.async(execute: done) }
+    }
+}
+
+// MARK: 끌어서 옮기면 원래 크기로
+// Tangram 으로 배치해 둔 창의 제목 막대를 마우스·트랙패드로 끌기 시작하면, 배치 전 크기로 돌아감.
+// 커서가 창의 같은 비율 위치에 있도록 가로 위치를 맞춰서, 잡은 자리가 손에서 벗어나지 않게 함.
+extension Tiler {
+    func startDragRestore() {
+        NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] e in
+            guard let self, Prefs.restoreOnDrag else { return }
+            switch e.type {
+            case .leftMouseDown: self.dragBegan()
+            case .leftMouseDragged: self.dragMoved()
+            default: self.dragCandidate = nil
+            }
+        }
+    }
+
+    /// 누른 자리가 Tangram 이 배치해 둔 창(맨 앞)인지 확인하고 후보로 잡아 둠. AX 는 거의 안 씀(앱 방해 없음)
+    private func dragBegan() {
+        dragCandidate = nil
+        let m = Geo.mouseAX()
+        guard let i = saved.lastIndex(where: { $0.tiled.insetBy(dx: -2, dy: -2).contains(m) }) else { return }
+        var pid: pid_t = 0
+        AXUIElementGetPid(saved[i].win, &pid)
+        // 맨 앞 일반 창이 그 창이어야 함
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+              let top = list.first(where: { d in
+                  (d[kCGWindowLayer as String] as? Int) == 0 &&
+                  ((d[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }?.contains(m) ?? false)
+              }),
+              (top[kCGWindowOwnerPID as String] as? pid_t) == pid,
+              let bd = top[kCGWindowBounds as String] as? NSDictionary, let f = CGRect(dictionaryRepresentation: bd),
+              Geo.same(f, saved[i].tiled, tol: 24),             // 아직 배치한 자리 그대로일 때만
+              let n = top[kCGWindowNumber as String] as? Int else { return }
+        dragCandidate = (saved[i].win, CGWindowID(n), f, saved[i].frame)
+    }
+
+    /// 끄는 중: 크기는 그대로인데 위치가 움직이기 시작하면(= 창 옮기기, 가장자리로 크기 조절이 아님) 원래 크기로
+    private func dragMoved() {
+        guard let c = dragCandidate, let f = WS.frame(c.wid) else { return }
+        let moved = abs(f.minX - c.start.minX) > 2 || abs(f.minY - c.start.minY) > 2
+        let sameSize = abs(f.width - c.start.width) < 2 && abs(f.height - c.start.height) < 2
+        if !sameSize { dragCandidate = nil; return }            // 가장자리를 끌어 크기 조절 중 → 건드리지 않음
+        guard moved else { return }
+        dragCandidate = nil
+        let m = Geo.mouseAX()
+        let size = c.original.size
+        // 커서가 창 가로의 같은 비율 위치에 오도록
+        let ratio = f.width > 0 ? (m.x - f.minX) / f.width : 0.5
+        let x = (m.x - ratio * size.width).rounded()
+        AX.setSize(c.win, size)
+        AX.setPos(c.win, CGPoint(x: x, y: f.minY))
+        if let i = saved.lastIndex(where: { CFEqual($0.win, c.win) }) { saved.remove(at: i) }
+        dlog("drag restore to \(size)")
     }
 }

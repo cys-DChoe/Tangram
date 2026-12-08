@@ -34,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Divider.shared.start()
         watchRivals()
         Updater.shared.start()
+        Tiler.shared.startDragRestore()
         // 권한을 켜면 아이콘 경고가 사라지게 가끔 확인
         Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.updateIcon() }
         if !AXIsProcessTrusted() {
@@ -111,6 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let blue = NSMenuItem(title: "파란 테두리로 옮기기", action: #selector(toggleOutline), keyEquivalent: "")
         blue.target = self; blue.state = Prefs.liveMove ? .off : .on; menu.addItem(blue)
+        let dr = NSMenuItem(title: "끌어서 옮기면 원래 크기로", action: #selector(toggleDragRestore), keyEquivalent: "")
+        dr.target = self; dr.state = Prefs.restoreOnDrag ? .on : .off; menu.addItem(dr)
         let div = NSMenuItem(title: "중간 바", action: #selector(toggleDivider), keyEquivalent: "")
         div.target = self; div.state = Prefs.divider ? .on : .off; menu.addItem(div)
         menu.addItem(.separator())
@@ -134,6 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc func speedPreset(_ i: NSMenuItem) { Prefs.animMs = Double(i.tag) }
     @objc func toggleOutline() { Prefs.liveMove.toggle() }
+    @objc func toggleDragRestore() { Prefs.restoreOnDrag.toggle() }
     @objc func updateNow() {
         if case .available = Updater.shared.state { Updater.shared.install() } else { Updater.shared.check(userInitiated: true) }
     }

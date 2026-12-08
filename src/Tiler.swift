@@ -149,7 +149,7 @@ final class Tiler {
            AXUIElementPerformAction(item, kAXPressAction as CFString) == .success {
             // 메뉴는 눌렸는데 앱이 무시하는 경우가 있어서, 창이 움직이기 시작했는지 확인
             let start = AX.frame(t.win) ?? from
-            dlog("native pressed: \(n.sub ?? n.top) from \(from) to \(to)")
+            dlog("native pressed [\(NSRunningApplication(processIdentifier: t.pid)?.localizedName ?? "?")]: \(n.sub ?? n.top) from \(from) to \(to)")
             verify(t, start: start, to: to, token: token, anyMove: anyMove, item: item)
             return token
         }
@@ -204,20 +204,16 @@ final class Tiler {
         let resize = !(abs(from.width - to.width) < 1 && abs(from.height - to.height) < 1)
         let enhanced = AX.attr(t.app, "AXEnhancedUserInterface") as? Bool ?? false
         if enhanced { AXUIElementSetAttributeValue(t.app, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse) }
-        var last = from
+        let writer = AXWriter(win: t.win, from: from, resize: resize)
         liveMotion.run(step: { [self] p in
             guard isCurrent(t.win, token) else { return }
-            let r = SpringMotion.lerp(from, to, p).integral
-            if r == last { return }
-            if resize {
-                // 줄어드는 중엔 크기 먼저, 커지는 중엔 위치 먼저 (화면 끝에서 잘리지 않게)
-                if r.width * r.height < last.width * last.height { AX.setSize(t.win, r.size); AX.setPos(t.win, r.origin) }
-                else { AX.setPos(t.win, r.origin); AX.setSize(t.win, r.size) }
-            } else { AX.setPos(t.win, r.origin) }
-            last = r
+            writer.submit(SpringMotion.lerp(from, to, p).integral)
         }, done: { [self] in
-            if enhanced { AXUIElementSetAttributeValue(t.app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue) }
-            if isCurrent(t.win, token) { place(t, to, token: token) }
+            // 보내 둔 값이 다 들어간 뒤에 마무리
+            writer.finish { [self] in
+                if enhanced { AXUIElementSetAttributeValue(t.app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue) }
+                if isCurrent(t.win, token) { place(t, to, token: token) }
+            }
         })
     }
 
@@ -267,5 +263,50 @@ final class Outline {
             NSAnimationContext.runAnimationGroup({ ctx in ctx.duration = 0.08; panel.animator().alphaValue = 0 },
                                                  completionHandler: { [self] in if gen == generation { panel.orderOut(nil) } })
         })
+    }
+}
+
+/// 움직이는 동안 창에 위치·크기를 보내는 일을 메인 스레드 밖에서 함.
+/// 앱마다 처리 속도가 달라서(IntelliJ 는 크기 변경 한 번에 약 7ms, 120Hz 한 프레임은 8.3ms) 메인 스레드에서 매 프레임 기다리면
+/// 프레임 간격이 3ms·20ms 로 들쭉날쭉해져 부들거림. → 프레임 시계는 그대로 두고, 앱이 받을 수 있을 때 가장 최신 값만 보냄.
+final class AXWriter {
+    private static let queue = DispatchQueue(label: "tangram.axwriter", qos: .userInteractive)
+    private let lock = NSLock()
+    private var pending: CGRect?
+    private var busy = false
+    private var last: CGRect
+    private let win: AXUIElement
+    private let resize: Bool
+
+    init(win: AXUIElement, from: CGRect, resize: Bool) { self.win = win; self.last = from; self.resize = resize }
+
+    func submit(_ r: CGRect) {
+        lock.lock()
+        pending = r
+        let start = !busy
+        if start { busy = true }
+        lock.unlock()
+        if start { AXWriter.queue.async { self.drain() } }
+    }
+
+    private func drain() {
+        while true {
+            lock.lock()
+            guard let r = pending else { busy = false; lock.unlock(); return }
+            pending = nil
+            lock.unlock()
+            if r == last { continue }
+            if resize {
+                // 줄어드는 중엔 크기 먼저, 커지는 중엔 위치 먼저 (화면 끝에서 잘리지 않게)
+                if r.width * r.height < last.width * last.height { AX.setSize(win, r.size); AX.setPos(win, r.origin) }
+                else { AX.setPos(win, r.origin); AX.setSize(win, r.size) }
+            } else { AX.setPos(win, r.origin) }
+            last = r
+        }
+    }
+
+    /// 지금까지 보낸 값이 다 처리된 뒤 메인 스레드에서 done
+    func finish(_ done: @escaping () -> Void) {
+        AXWriter.queue.async { DispatchQueue.main.async(execute: done) }
     }
 }

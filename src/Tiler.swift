@@ -13,7 +13,7 @@ final class Tiler {
     static let shared = Tiler()
     var testApp: String? = nil
 
-    // 연달아 누를 때: 시스템 애니메이션 도중엔 창 위치가 중간값이라, 0.6초 안의 마지막 목표를 현재 위치로 봄
+    // 연달아 누를 때: 스프링으로 움직이는 도중엔 창 위치가 중간값이라, 0.6초 안의 마지막 목표를 현재 위치로 봄
     private var recent: [(win: AXUIElement, target: CGRect, at: Date)] = []
     // 되돌리기용: 처음 배치하기 전 크기
     private var saved: [(win: AXUIElement, frame: CGRect, tiled: CGRect)] = []
@@ -141,10 +141,26 @@ final class Tiler {
 
     // 실시간 이동: 같은 스프링 곡선으로 매 프레임 창 위치·크기를 바꿈. 부드러움은 그 앱이 얼마나 빨리 다시 그리는지에 달림
     private let liveMotion = SpringMotion()
+
+    // 크롬·일렉트론은 AXEnhancedUserInterface 가 켜져 있으면 창 이동이 느려져서 움직이는 동안 끔.
+    // 빠르게 연달아 누르면 앞 움직임의 마무리가 뒤 움직임 도중에 다시 켜 버려서, 앱마다 몇 개가 진행 중인지 세고 마지막이 끝날 때만 되돌림
+    private var enhanced: [pid_t: (count: Int, wasOn: Bool)] = [:]
+    private func enhancedOff(_ t: AX.Target) {
+        if var e = enhanced[t.pid] { e.count += 1; enhanced[t.pid] = e; return }
+        let on = AX.attr(t.app, "AXEnhancedUserInterface") as? Bool ?? false
+        if on { AXUIElementSetAttributeValue(t.app, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse) }
+        enhanced[t.pid] = (1, on)
+    }
+    private func enhancedRestore(_ t: AX.Target) {
+        guard var e = enhanced[t.pid] else { return }
+        e.count -= 1
+        if e.count > 0 { enhanced[t.pid] = e; return }
+        enhanced[t.pid] = nil
+        if e.wasOn { AXUIElementSetAttributeValue(t.app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue) }
+    }
     private func live(_ t: AX.Target, from: CGRect, to: CGRect, token: Int) {
         let resize = !(abs(from.width - to.width) < 1 && abs(from.height - to.height) < 1)
-        let enhanced = AX.attr(t.app, "AXEnhancedUserInterface") as? Bool ?? false
-        if enhanced { AXUIElementSetAttributeValue(t.app, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse) }
+        enhancedOff(t)
         let writer = AXWriter(win: t.win, from: from, resize: resize)
         liveMotion.run(step: { [self] p in
             guard isCurrent(t.win, token) else { return }
@@ -152,7 +168,7 @@ final class Tiler {
         }, done: { [self] in
             // 보내 둔 값이 다 들어간 뒤에 마무리
             writer.finish { [self] in
-                if enhanced { AXUIElementSetAttributeValue(t.app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue) }
+                enhancedRestore(t)
                 if isCurrent(t.win, token) { place(t, to, token: token) }
             }
         })

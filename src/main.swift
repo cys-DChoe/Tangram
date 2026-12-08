@@ -34,7 +34,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Divider.shared.start()
         watchRivals()
         Updater.shared.start()
-        Tracer.shared.watchSystemKeys()
         // 권한을 켜면 아이콘 경고가 사라지게 가끔 확인
         Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.updateIcon() }
         if !AXIsProcessTrusted() {
@@ -142,7 +141,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func toggleTrace() {
         Tracer.enabled.toggle()
         if Tracer.enabled { Tracer.append("## 기록 시작 \(Date()) Tangram \(Updater.shared.current)\n") }
-        Tracer.shared.watchSystemKeys()
     }
     @objc func toggleDivider() { Prefs.divider.toggle(); Divider.shared.scan() }
     @objc func openSettings() { settings.show() }

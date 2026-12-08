@@ -1,6 +1,6 @@
 #!/bin/bash
 # Tangram.app 빌드 → dist/Tangram.dmg (열면 앱 + Applications 바로가기, 끌어다 놓으면 설치)
-# 서명: 키체인에 "Tangram Signing" 인증서가 있으면 그걸로, 없으면 임시 서명(ad-hoc).
+# 서명: 키체인에 "Tangram Signing" 또는 "Mission Slider Signing"(자체 서명) 인증서가 있으면 그걸로, 없으면 임시 서명(ad-hoc).
 #   같은 인증서로 서명한 버전끼리는 손쉬운 사용 권한이 유지됨. 임시 서명은 업데이트할 때마다 권한을 다시 켜야 함.
 # ./build.sh --install  : 빌드 후 ~/Applications 에도 바로 설치하고 실행 (개발용)
 set -euo pipefail
@@ -11,9 +11,11 @@ MINOS=14.0
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
 rm -rf dist && mkdir -p dist
 
-ID="Tangram Signing"
-if security find-identity -p codesigning 2>/dev/null | grep -q "\"$ID\""; then SIGN_ID="$ID"; echo "서명: $ID"
-else SIGN_ID="-"; echo "서명: 임시(ad-hoc) — 업데이트할 때마다 손쉬운 사용 권한을 다시 켜야 함"; fi
+SIGN_ID="-"
+for ID in "Tangram Signing" "Mission Slider Signing"; do
+  if security find-identity -p codesigning 2>/dev/null | grep -q "\"$ID\""; then SIGN_ID="$ID"; break; fi
+done
+if [ "$SIGN_ID" = "-" ]; then echo "서명: 임시(ad-hoc) — 업데이트할 때마다 손쉬운 사용 권한을 다시 켜야 함"; else echo "서명: $SIGN_ID"; fi
 
 APP="$WORK/dmg/Tangram.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

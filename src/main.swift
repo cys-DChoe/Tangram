@@ -32,6 +32,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu(); menu.delegate = self; item.menu = menu
         HotKeys.registerAll(run)
         Divider.shared.start()
+        watchRivals()
+        // 권한을 켜면 아이콘 경고가 사라지게 가끔 확인
+        Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.updateIcon() }
         if !AXIsProcessTrusted() {
             // 처음 실행: 권한 목록에 Tangram 을 올리고 설정 창을 띄움
             AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
@@ -43,12 +46,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    // 같은 단축키를 쥐는 창 관리 앱이 켜져 있으면 키가 Tangram 까지 안 옴 → 알려 주고 종료 버튼 제공
+    static let rivals: [String: String] = [
+        "com.knollsoft.Rectangle": "Rectangle", "com.knollsoft.Hookshot": "Rectangle Pro",
+        "com.crowdcafe.windowmagnet": "Magnet", "com.divisiblebyzero.Spectacle": "Spectacle",
+    ]
+    var runningRivals: [NSRunningApplication] {
+        NSWorkspace.shared.runningApplications.filter { AppDelegate.rivals[$0.bundleIdentifier ?? ""] != nil }
+    }
+    func watchRivals() {
+        let nc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+                guard let ra = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      AppDelegate.rivals[ra.bundleIdentifier ?? ""] != nil else { return }
+                // 다른 앱이 꺼지면 단축키를 다시 등록해서 확실히 가져옴
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { HotKeys.registerAll(run); self?.updateIcon() }
+            }
+        }
+        updateIcon()
+    }
+    func updateIcon() {
+        let warn = !runningRivals.isEmpty || !AXIsProcessTrusted()
+        item.button?.image = NSImage(systemSymbolName: warn ? "exclamationmark.triangle" : "square.split.2x2", accessibilityDescription: "Tangram")
+    }
+    @objc func quitRivals() { runningRivals.forEach { $0.terminate() } }
+
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool { settings.show(); return false }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         let head = NSMenuItem(title: AXIsProcessTrusted() ? "Tangram" : "Tangram — 손쉬운 사용 권한 필요", action: nil, keyEquivalent: "")
         menu.addItem(head)
+        for r in runningRivals {
+            let name = AppDelegate.rivals[r.bundleIdentifier ?? ""] ?? "다른 앱"
+            let w = NSMenuItem(title: "⚠️ \(name) 이(가) 켜져 있어서 단축키가 겹침 — 눌러서 종료", action: #selector(quitRivals), keyEquivalent: "")
+            w.target = self; menu.addItem(w)
+        }
+        if !AXIsProcessTrusted() {
+            let w = NSMenuItem(title: "⚠️ 손쉬운 사용 권한 켜기…", action: #selector(openSettings), keyEquivalent: ""); w.target = self; menu.addItem(w)
+        }
         menu.addItem(.separator())
         for a in Action.allCases {
             let it = NSMenuItem(title: a.label, action: #selector(runItem(_:)), keyEquivalent: "")
@@ -80,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 }
 
 // MARK: 시작
+setvbuf(stdout, nil, _IOLBF, 0)
 let args = CommandLine.arguments
 func arg(_ name: String) -> String? { args.firstIndex(of: name).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
 

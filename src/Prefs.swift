@@ -97,6 +97,11 @@ enum Prefs {
         get { store.object(forKey: "preferNative") as? Bool ?? true }
         set { store.set(newValue, forKey: "preferNative") }
     }
+    /// 직접 옮길 때: true = 창 자체를 실시간으로 미끄러뜨림, false = 테두리만 미끄러진 뒤 한 번에 옮김
+    static var liveMove: Bool {
+        get { store.object(forKey: "liveMove") as? Bool ?? false }
+        set { store.set(newValue, forKey: "liveMove") }
+    }
     static var divider: Bool {
         get { store.object(forKey: "divider") as? Bool ?? true }
         set { store.set(newValue, forKey: "divider") }
@@ -139,15 +144,22 @@ enum HotKeys {
         refs.removeAll(); handlers.removeAll(); failed.removeAll()
     }
 
+    /// 설정 창에서 단축키를 녹화하는 동안 true: 모두 해제해 두고, 다른 곳에서 다시 등록하려 해도 무시
+    static var suspended = false {
+        didSet { if suspended { unregisterAll() } }
+    }
+
     static func registerAll(_ run: @escaping (Action) -> Void) {
         install(); unregisterAll()
+        guard !suspended else { return }
         for (i, a) in Action.allCases.enumerated() {
             guard let s = Prefs.shortcut(a) else { continue }
             var ref: EventHotKeyRef?
             let id = UInt32(i + 1)
             let st = RegisterEventHotKey(UInt32(s.key), UInt32(s.mods), EventHotKeyID(signature: OSType(0x54414E47), id: id),
                                          GetApplicationEventTarget(), 0, &ref)
-            if st == noErr, let r = ref { refs.append(r); handlers[id] = { run(a) } } else { failed.append(a) }
+            if st == noErr, let r = ref { refs.append(r); handlers[id] = { dlog("hotkey \(a)"); run(a) } } else { failed.append(a) }
+            dlog("register \(a) \(s.display) -> \(st)")
         }
     }
 }

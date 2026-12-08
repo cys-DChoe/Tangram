@@ -1,6 +1,7 @@
 // 설정 창: 단축키 바꾸기 + 동작 옵션
 import AppKit
 import ServiceManagement
+import Carbon.HIToolbox
 
 /// 누르면 "키를 누르세요"로 바뀌고, 다음에 누른 키 조합을 단축키로 저장하는 버튼
 final class RecorderButton: NSButton {
@@ -24,16 +25,22 @@ final class RecorderButton: NSButton {
 
     @objc private func clicked() { recording ? stop() : startRecording() }
 
+    /// 지금 녹화 중인 버튼 (한 번에 하나만)
+    static weak var current: RecorderButton?
+
     private func startRecording() {
+        RecorderButton.current?.stop()
+        RecorderButton.current = self
         recording = true; refresh()
-        HotKeys.unregisterAll()      // 기존 단축키를 눌러도 잡히도록 잠깐 해제
+        HotKeys.suspended = true     // 기존 단축키를 눌러도 잡히도록 잠깐 해제
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             guard let self else { return e }
             let mods = Shortcut.fromCocoa(e.modifierFlags)
             let k = Int(e.keyCode)
             if mods == 0 && k == 53 { self.stop(); return nil }                         // Esc: 취소
             if mods == 0 && (k == 51 || k == 117) { self.save(nil); return nil }        // ⌫: 지우기
-            if mods == 0 && !Shortcut.isFunctionKey(k) { NSSound.beep(); return nil }   // 수식키 없는 일반 키는 안 받음
+            // ⌘/⌃/⌥ 없이 일반 키(Shift 만 포함)는 타자를 가로채니 안 받음. F 키는 예외
+            if mods & (cmdKey | controlKey | optionKey) == 0 && !Shortcut.isFunctionKey(k) { NSSound.beep(); return nil }
             self.save(Shortcut(key: k, mods: mods)); return nil
         }
     }
@@ -44,7 +51,10 @@ final class RecorderButton: NSButton {
         Prefs.setShortcut(action_, s)
         stop()
     }
-    private func stop() {
+    func stop() {
+        guard recording else { return }
+        if RecorderButton.current === self { RecorderButton.current = nil }
+        HotKeys.suspended = false
         recording = false
         if let m = monitor { NSEvent.removeMonitor(m); monitor = nil }
         onChange?()
@@ -59,6 +69,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     private let slider = NSSlider(value: 0, minValue: 0, maxValue: 400, target: nil, action: nil)
     private let msLabel = NSTextField(labelWithString: "")
     private let nativeBox = NSButton(checkboxWithTitle: "macOS 기본 타일링 먼저 쓰기 (시스템 애니메이션, 가장 부드러움)", target: nil, action: nil)
+    private let liveBox = NSButton(checkboxWithTitle: "직접 옮길 때 테두리 대신 창 자체를 실시간으로 미끄러뜨리기 (앱에 따라 끊길 수 있음)", target: nil, action: nil)
     private let dividerBox = NSButton(checkboxWithTitle: "나란히 붙은 두 창 사이에 중간 바 (끌어서 두 창 크기 같이 조절)", target: nil, action: nil)
     private let loginBox = NSButton(checkboxWithTitle: "로그인할 때 자동 실행", target: nil, action: nil)
     var onShortcutsChanged: (() -> Void)?
@@ -111,12 +122,14 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         stack.addArrangedSubview(header("움직임"))
         nativeBox.target = self; nativeBox.action = #selector(toggles)
         stack.addArrangedSubview(nativeBox)
-        stack.addArrangedSubview(note("기본 타일링 메뉴가 없는 앱(IntelliJ 같은 자바 앱 등)은 Tangram 이 직접 옮기고, 아래 시간만큼 테두리가 미끄러짐."))
+        stack.addArrangedSubview(note("기본 타일링 메뉴가 없는 앱(IntelliJ 같은 자바 앱 등)은 Tangram 이 직접 옮기고, 아래 시간만큼 테두리(또는 창)가 미끄러짐."))
         slider.target = self; slider.action = #selector(sliderMoved); slider.isContinuous = true
         slider.widthAnchor.constraint(equalToConstant: 260).isActive = true
         msLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        let sRow = NSStackView(views: [NSTextField(labelWithString: "직접 옮길 때 테두리 시간"), slider, msLabel]); sRow.spacing = 8
+        let sRow = NSStackView(views: [NSTextField(labelWithString: "직접 옮길 때 시간"), slider, msLabel]); sRow.spacing = 8
         stack.addArrangedSubview(sRow)
+        liveBox.target = self; liveBox.action = #selector(toggles)
+        stack.addArrangedSubview(liveBox)
         dividerBox.target = self; dividerBox.action = #selector(toggles)
         stack.addArrangedSubview(dividerBox)
         stack.addArrangedSubview(note("경계에 마우스를 잠깐 올리면 바가 나타남. 지나가기만 하면 안 뜸."))
@@ -134,10 +147,15 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         permLabel.stringValue = ok ? "✅ 손쉬운 사용 권한 있음" : "⚠️ 손쉬운 사용 권한이 필요함 (창을 옮기려면)"
         permButton.isHidden = ok
         recorders.forEach { $0.refresh() }
-        failedLabel.stringValue = HotKeys.failed.isEmpty ? "" : "다른 앱이 이미 쓰는 키: " + HotKeys.failed.map(\.label).joined(separator: ", ")
+        let rivals = NSWorkspace.shared.runningApplications.compactMap { AppDelegate.rivals[$0.bundleIdentifier ?? ""] }
+        var warn: [String] = []
+        if !HotKeys.failed.isEmpty { warn.append("다른 앱이 이미 쓰는 키: " + HotKeys.failed.map(\.label).joined(separator: ", ")) }
+        if !rivals.isEmpty { warn.append("\(rivals.joined(separator: ", ")) 이(가) 켜져 있어서 단축키가 겹칠 수 있음 — 종료하는 걸 권장") }
+        failedLabel.stringValue = warn.joined(separator: "\n")
         slider.doubleValue = Prefs.animMs; msLabel.stringValue = Prefs.animMs == 0 ? "즉시" : "\(Int(Prefs.animMs))ms"
         nativeBox.state = Prefs.preferNative ? .on : .off
         dividerBox.state = Prefs.divider ? .on : .off
+        liveBox.state = Prefs.liveMove ? .on : .off
         loginBox.state = SMAppService.mainApp.status == .enabled ? .on : .off
     }
 
@@ -149,7 +167,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     }
 
     private func shortcutsChanged() { onShortcutsChanged?(); refresh() }
-    @objc private func resetKeys() { Prefs.resetShortcuts(); shortcutsChanged() }
+    @objc private func resetKeys() { RecorderButton.current?.stop(); Prefs.resetShortcuts(); shortcutsChanged() }
     @objc private func sliderMoved() {
         Prefs.animMs = (slider.doubleValue / 10).rounded() * 10
         msLabel.stringValue = Prefs.animMs == 0 ? "즉시" : "\(Int(Prefs.animMs))ms"
@@ -157,6 +175,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     @objc private func toggles() {
         Prefs.preferNative = nativeBox.state == .on
         Prefs.divider = dividerBox.state == .on
+        Prefs.liveMove = liveBox.state == .on
         Divider.shared.scan()
     }
     @objc private func toggleLogin() {
@@ -170,4 +189,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
     func windowDidBecomeKey(_ n: Notification) { refresh() }
+    // 창을 닫거나 다른 데로 가면 녹화 중단 → 단축키 다시 켜짐
+    func windowWillClose(_ n: Notification) { RecorderButton.current?.stop() }
+    func windowDidResignKey(_ n: Notification) { RecorderButton.current?.stop() }
 }

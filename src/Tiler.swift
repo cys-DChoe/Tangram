@@ -29,6 +29,17 @@ final class Tiler {
     // 되돌리기용: 처음 배치하기 전 크기
     private var saved: [(win: AXUIElement, frame: CGRect, tiled: CGRect)] = []
     private let outline = Outline()
+    // 창마다 마지막 동작 번호. 늦게 도착한 확인·보정·재시도가 더 새 동작을 덮어쓰지 않게 함
+    private var seq = 0
+    private var latest: [(win: AXUIElement, seq: Int)] = []
+    private func newToken(_ w: AXUIElement) -> Int {
+        seq += 1
+        latest.removeAll { CFEqual($0.win, w) }
+        latest.append((w, seq))
+        if latest.count > 60 { latest.removeFirst() }
+        return seq
+    }
+    private func isCurrent(_ w: AXUIElement, _ token: Int) -> Bool { latest.last { CFEqual($0.win, w) }?.seq == token }
 
     private func recentTarget(_ w: AXUIElement) -> CGRect? {
         recent.removeAll { Date().timeIntervalSince($0.at) > 0.6 }
@@ -102,7 +113,13 @@ final class Tiler {
         }
         let back = saved[i].frame
         saved.remove(at: i)
-        go(t, from: cur, to: back, native: (Tiler.moveResize, Tiler.restoreNames), remember: false)
+        guard let token = go(t, from: cur, to: back, native: (Tiler.moveResize, Tiler.restoreNames), remember: false) else { return }
+        // 시스템 "이전 크기"는 macOS 가 기억한 크기라 Tangram 이 기억한 크기와 다를 수 있음 → 끝난 뒤 다르면 맞춰 줌
+        // (그 사이 다른 동작을 했으면 건드리지 않음)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [self] in
+            guard isCurrent(t.win, token) else { return }
+            if let f = AX.frame(t.win), !Geo.same(f, back, tol: 4) { dlog("restore correct \(f) -> \(back)"); animateMove(t, to: back, token: token) }
+        }
     }
 
     /// 옆 모니터로 (delta -1 왼쪽, +1 오른쪽). 화면 안에서의 상대 위치·비율을 유지
@@ -121,10 +138,12 @@ final class Tiler {
 
     // MARK: 실행
 
-    private func go(_ t: AX.Target, from: CGRect, to: CGRect, native: (top: [String], sub: [String]?)?, remember rem: Bool = true) {
-        if Geo.same(from, to, tol: 2) { return }
+    @discardableResult
+    private func go(_ t: AX.Target, from: CGRect, to: CGRect, native: (top: [String], sub: [String]?)?, remember rem: Bool = true) -> Int? {
+        if Geo.same(from, to, tol: 2) { return nil }
         if rem { remember(t.win, from: from, to: to) }
         recent.append((t.win, to, Date()))
+        let token = newToken(t.win)
 
         if Prefs.preferNative, let n = native,
            let item = AX.menuItem(app: t.app, top: n.top, sub: n.sub), AX.enabled(item),
@@ -132,33 +151,76 @@ final class Tiler {
             // 메뉴는 눌렸는데 앱이 무시하는 경우가 있어서, 창이 움직이기 시작했는지 확인
             let start = AX.frame(t.win) ?? from
             dlog("native pressed: \(n.sub ?? n.top) from \(from) to \(to)")
-            verify(t, start: start, to: to, tries: 0)
-            return
+            verify(t, start: start, to: to, tries: 0, token: token)
+            return token
         }
-        animateMove(t, to: to)
+        animateMove(t, to: to, token: token)
+        return token
     }
 
-    private func verify(_ t: AX.Target, start: CGRect, to: CGRect, tries: Int) {
+    private static func distance(_ a: CGRect, _ b: CGRect) -> CGFloat {
+        abs(a.minX - b.minX) + abs(a.minY - b.minY) + abs(a.width - b.width) + abs(a.height - b.height)
+    }
+
+    /// 시스템이 실제로 목표 쪽으로 옮기기 시작했는지 확인. 아니면 0.3초 뒤 직접 옮김
+    private func verify(_ t: AX.Target, start: CGRect, to: CGRect, tries: Int, token: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [self] in
-            guard let f = AX.frame(t.win) else { return }
-            if !Geo.same(f, start, tol: 1) || Geo.same(f, to, tol: 2) { return }   // 시스템이 옮기는 중 → 끝
+            guard isCurrent(t.win, token), let f = AX.frame(t.win) else { return }
+            // 목표에 가까워졌으면 진행 중, 이미 목표 근처(타일 여백 포함)면 그대로 둠
+            if Tiler.distance(f, to) < Tiler.distance(start, to) - 2 || Geo.same(f, to, tol: 24) { return }
             dlog("native not moving (try \(tries)) frame \(f)")
-            if tries < 5 { verify(t, start: start, to: to, tries: tries + 1) } else { animateMove(t, to: to) }
+            if tries < 5 { verify(t, start: start, to: to, tries: tries + 1, token: token) } else { animateMove(t, to: to, token: token) }
         }
     }
 
-    private func animateMove(_ t: AX.Target, to: CGRect) {
+    private func animateMove(_ t: AX.Target, to: CGRect, token: Int) {
         dlog("direct move to \(to)")
         let ms = Prefs.animMs
-        guard ms > 0, let from = AX.frame(t.win) else { place(t, to); return }
-        outline.slide(from: from, to: to, seconds: ms / 1000) { [self] in place(t, to) }
+        guard ms > 0, let from = AX.frame(t.win) else { place(t, to, token: token); return }
+        if Prefs.liveMove { live(t, from: from, to: to, seconds: ms / 1000, token: token); return }
+        outline.slide(from: from, to: to, seconds: ms / 1000) { [self] in
+            if isCurrent(t.win, token) { place(t, to, token: token) }
+        }
+    }
+
+    // 실시간 이동: 화면 주사율에 맞춰 창 위치·크기를 조금씩 바꿈. 부드러움은 그 앱이 얼마나 빨리 다시 그리는지에 달림
+    private var liveTimer: Timer?
+    private var liveDone: (() -> Void)?
+    private func live(_ t: AX.Target, from: CGRect, to: CGRect, seconds: Double, token: Int) {
+        liveTimer?.invalidate(); liveDone?()          // 이전 이동이 안 끝났으면 바로 마무리
+        let start = CACurrentMediaTime()
+        let resize = !(abs(from.width - to.width) < 1 && abs(from.height - to.height) < 1)
+        let enhanced = AX.attr(t.app, "AXEnhancedUserInterface") as? Bool ?? false
+        if enhanced { AXUIElementSetAttributeValue(t.app, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse) }
+        liveDone = { [self] in
+            liveDone = nil
+            if isCurrent(t.win, token) { AX.setFrame(t.win, to) }
+            if enhanced { AXUIElementSetAttributeValue(t.app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue) }
+            if isCurrent(t.win, token) { place(t, to, token: token) }
+        }
+        let fps = Double(NSScreen.main?.maximumFramesPerSecond ?? 60)
+        let timer = Timer(timeInterval: 1 / max(60, fps), repeats: true) { [self] tm in
+            let x = min(1, (CACurrentMediaTime() - start) / seconds)
+            let e = x < 0.5 ? 4 * x * x * x : 1 - pow(-2 * x + 2, 3) / 2      // ease-in-out (cubic)
+            func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { (a + (b - a) * CGFloat(e)).rounded() }
+            let r = CGRect(x: lerp(from.minX, to.minX), y: lerp(from.minY, to.minY),
+                           width: lerp(from.width, to.width), height: lerp(from.height, to.height))
+            if resize {
+                // 줄어드는 중엔 크기 먼저, 커지는 중엔 위치 먼저 (화면 끝에서 잘리지 않게)
+                if r.width * r.height < from.width * from.height { AX.setSize(t.win, r.size); AX.setPos(t.win, r.origin) }
+                else { AX.setPos(t.win, r.origin); AX.setSize(t.win, r.size) }
+            } else { AX.setPos(t.win, r.origin) }
+            if x >= 1 { tm.invalidate(); liveTimer = nil; liveDone?() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        liveTimer = timer
     }
 
     /// 실제로 옮기고, 앱이 늦게 반응해서(자바 앱 첫 호출 등) 안 맞으면 잠깐 뒤 한 번 더
-    private func place(_ t: AX.Target, _ to: CGRect) {
+    private func place(_ t: AX.Target, _ to: CGRect, token: Int) {
         AX.withEnhancedOff(t.app) { AX.setFrame(t.win, to) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-            if let f = AX.frame(t.win), !Geo.same(f, to, tol: 2) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [self] in
+            if isCurrent(t.win, token), let f = AX.frame(t.win), !Geo.same(f, to, tol: 2) {
                 dlog("retry place, got \(f)")
                 AX.withEnhancedOff(t.app) { AX.setFrame(t.win, to) }
             }

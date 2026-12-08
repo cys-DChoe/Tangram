@@ -92,12 +92,18 @@ enum AX {
     static func menuItem(app: AXUIElement, top: [String], sub: [String]? = nil) -> AXUIElement? {
         guard let barRef = attr(app, kAXMenuBarAttribute) else { return nil }
         let bar = barRef as! AXUIElement
+        // 윈도우 메뉴 = "이동 및 크기 조절" 항목이 있는 메뉴. 다른 메뉴의 같은 이름(편집 → 채우기 등)은 건드리지 않음
+        let moveResize = ["이동 및 크기 조절", "Move & Resize"].map { $0.precomposedStringWithCanonicalMapping }
         for barItem in children(bar).dropFirst().reversed() {
             guard let menu = children(barItem).first else { continue }
-            for it in children(menu) where top.contains(title(it)) {
+            let items = children(menu)
+            let titles = items.map(title)
+            guard titles.contains(where: moveResize.contains) else { continue }
+            for (it, name) in zip(items, titles) where top.contains(name) {
                 guard let sub = sub else { return it }
                 if let m = children(it).first, let x = children(m).first(where: { sub.contains(title($0)) }) { return x }
             }
+            return nil
         }
         return nil
     }

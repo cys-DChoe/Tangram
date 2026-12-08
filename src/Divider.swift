@@ -6,7 +6,7 @@ import QuartzCore
 final class Divider: NSObject {
     static let shared = Divider()
 
-    struct Win { let pid: pid_t; let frame: CGRect }
+    struct Win { let pid: pid_t; let frame: CGRect; var z = 0 }
     struct Pair {
         let first: Win, second: Win   // 왼쪽/위 창, 오른쪽/아래 창
         let vertical: Bool            // true: 세로 경계(좌우 배치)
@@ -48,7 +48,7 @@ final class Divider: NSObject {
         panel.contentView!.addSubview(bar)
 
         timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in self?.scan() }
-        monitors.append(NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in self?.mouseMoved() } as Any)
+        monitors.append(NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in self?.mouseMoved() } as Any)
         monitors.append(NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] e in self?.mouseMoved(); return e } as Any)
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.hide(); self?.pair = nil
@@ -71,14 +71,17 @@ final class Divider: NSObject {
         let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else { return nil }
         let me = getpid()
-        var wins: [Win] = []   // 앞 → 뒤 순서
-        for d in list {
-            guard (d[kCGWindowLayer as String] as? Int) == 0,
+        var wins: [Win] = []      // 짝 후보: 일반 창, 앞 → 뒤 순서
+        var cover: [Win] = []     // 가림 검사용: 크기 상관없이 일반·떠 있는 창 전부
+        for (z, d) in list.enumerated() {
+            guard let layer = d[kCGWindowLayer as String] as? Int, layer < 20,
                   let pid = d[kCGWindowOwnerPID as String] as? pid_t, pid != me,
                   (d[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
                   let bd = d[kCGWindowBounds as String] as? NSDictionary,
-                  let r = CGRect(dictionaryRepresentation: bd), r.width >= 160, r.height >= 160 else { continue }
-            wins.append(Win(pid: pid, frame: r))
+                  let r = CGRect(dictionaryRepresentation: bd), r.width > 1, r.height > 1 else { continue }
+            let w = Win(pid: pid, frame: r, z: z)
+            cover.append(w)
+            if layer == 0, r.width >= 160, r.height >= 160 { wins.append(w) }
         }
         // 마우스가 있는 화면부터
         let mouse = Geo.mouseAX()
@@ -87,7 +90,14 @@ final class Divider: NSObject {
             let vf = Geo.visible(s)
             let on = wins.filter { vf.insetBy(dx: -4, dy: -4).contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
             guard on.count >= 2 else { continue }
-            if let p = pairOf(on[0], on[1]) { return p }
+            // 전체 화면·Split View(메뉴 막대까지 덮는 창)에서는 시스템 경계가 따로 있으니 안 띄움
+            let full = Geo.toAX(s.frame)
+            if on[0].frame.height >= full.height - 1 || on[1].frame.height >= full.height - 1 { continue }
+            guard let p = pairOf(on[0], on[1]) else { continue }
+            // 두 창보다 앞에 있는 다른 창(작은 창, 다른 화면에 걸친 창 포함)이 경계를 가리면 안 띄움
+            let back = max(on[0].z, on[1].z)
+            if cover.contains(where: { $0.z < back && $0.z != on[0].z && $0.z != on[1].z && $0.frame.intersects(p.hit.insetBy(dx: -4, dy: -4)) }) { continue }
+            return p
         }
         return nil
     }
@@ -124,13 +134,13 @@ final class Divider: NSObject {
             if !p.hit.insetBy(dx: -14, dy: -14).contains(m) { hide() }
             return
         }
-        if p.hit.contains(m) {
-            // 잠깐 머물러야 나타남 (지나가기만 하면 안 뜸)
+        if p.hit.contains(m), NSEvent.pressedMouseButtons == 0 {
+            // 잠깐 머물러야 나타남 (다른 앱에서 끄는 중이면 안 뜸) (지나가기만 하면 안 뜸)
             if hoverWork == nil {
                 let w = DispatchWorkItem { [weak self] in
                     guard let self else { return }
                     self.hoverWork = nil
-                    if let p = self.pair, p.hit.insetBy(dx: -2, dy: -2).contains(Geo.mouseAX()) { self.show() }
+                    if let p = self.pair, NSEvent.pressedMouseButtons == 0, p.hit.insetBy(dx: -2, dy: -2).contains(Geo.mouseAX()) { self.show() }
                 }
                 hoverWork = w
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: w)
@@ -174,7 +184,8 @@ final class Divider: NSObject {
     func beginDrag(at start: CGPoint? = nil) {
         guard let p = pair,
               let a = AX.window(pid: p.first.pid, matching: p.first.frame),
-              let b = AX.window(pid: p.second.pid, matching: p.second.frame) else { NSSound.beep(); return }
+              let b = AX.window(pid: p.second.pid, matching: p.second.frame),
+              Divider.resizable(a), Divider.resizable(b) else { NSSound.beep(); return }
         let appA = AXUIElementCreateApplication(p.first.pid), appB = AXUIElementCreateApplication(p.second.pid)
         let enhA = AX.attr(appA, "AXEnhancedUserInterface") as? Bool ?? false
         let enhB = AX.attr(appB, "AXEnhancedUserInterface") as? Bool ?? false
@@ -183,6 +194,11 @@ final class Divider: NSObject {
         drag = (a, b, appA, appB, enhA, enhB, start ?? Geo.mouseAX(), p.seam, p.first.frame, p.second.frame)
         lastApplied = p.vertical ? p.first.frame.maxX : p.first.frame.maxY
         bar.setState(.dragging)
+    }
+
+    static func resizable(_ w: AXUIElement) -> Bool {
+        var ok = DarwinBoolean(false)
+        return AXUIElementIsAttributeSettable(w, kAXSizeAttribute as CFString, &ok) == .success && ok.boolValue
     }
 
     func dragged(to point: CGPoint? = nil) {
@@ -198,23 +214,27 @@ final class Divider: NSObject {
         let edge = min(max(startEdge + delta, lo), hi).rounded()
         guard edge != lastApplied else { return }
         let growingFirst = edge > lastApplied
-        lastApplied = edge
-        let seam = edge + gap / 2
-
-        var fa = d.fa, fb = d.fb
-        if p.vertical {
-            fa.size.width = edge - d.fa.minX
-            fb.origin.x = edge + gap; fb.size.width = d.fb.maxX - fb.origin.x
-        } else {
-            fa.size.height = edge - d.fa.minY
-            fb.origin.y = edge + gap; fb.size.height = d.fb.maxY - fb.origin.y
-        }
-        // 겹치지 않게: 커지는 쪽보다 줄어드는 쪽을 먼저
+        let v = p.vertical
+        func len(_ r: CGRect) -> CGFloat { v ? r.width : r.height }
+        func sized(_ r: CGRect, _ l: CGFloat) -> CGSize { v ? CGSize(width: l, height: r.height) : CGSize(width: r.width, height: l) }
+        func at(_ r: CGRect, _ o: CGFloat) -> CGPoint { v ? CGPoint(x: o, y: r.minY) : CGPoint(x: r.minX, y: o) }
+        let aStart = v ? d.fa.minX : d.fa.minY, bEnd = v ? d.fb.maxX : d.fb.maxY
+        // 줄어드는 쪽을 먼저 바꾸고 실제 크기를 다시 읽어서, 최소 크기 때문에 덜 줄어든 만큼 경계를 맞춤
+        var realEdge = edge
         if growingFirst {
-            AX.setSize(d.b, fb.size); AX.setPos(d.b, fb.origin); AX.setSize(d.a, fa.size)
+            AX.setSize(d.b, sized(d.fb, bEnd - (edge + gap)))
+            let bl = AX.frame(d.b).map(len) ?? (bEnd - edge - gap)
+            AX.setPos(d.b, at(d.fb, bEnd - bl))
+            realEdge = bEnd - bl - gap
+            AX.setSize(d.a, sized(d.fa, realEdge - aStart))
         } else {
-            AX.setSize(d.a, fa.size); AX.setPos(d.b, fb.origin); AX.setSize(d.b, fb.size)
+            AX.setSize(d.a, sized(d.fa, edge - aStart))
+            let al = AX.frame(d.a).map(len) ?? (edge - aStart)
+            realEdge = aStart + al
+            AX.setPos(d.b, at(d.fb, realEdge + gap)); AX.setSize(d.b, sized(d.fb, bEnd - realEdge - gap))
         }
+        lastApplied = realEdge
+        let seam = realEdge + gap / 2
         p.seam = seam; pair = p
         place()
     }

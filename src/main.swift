@@ -87,30 +87,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let w = NSMenuItem(title: "⚠️ 손쉬운 사용 권한 켜기…", action: #selector(openSettings), keyEquivalent: ""); w.target = self; menu.addItem(w)
         }
         menu.addItem(.separator())
-        for a in Action.allCases {
-            let it = NSMenuItem(title: a.label, action: #selector(runItem(_:)), keyEquivalent: "")
-            it.target = self; it.representedObject = a.rawValue
-            if let s = Prefs.shortcut(a) {
-                it.title = a.label + "    " + s.display
-            }
+
+        // 속도: 직접 옮길 때 스프링 시간 (기본 타일링 메뉴가 없는 앱). 시스템 애니메이션 속도는 macOS 가 정함
+        let title = NSMenuItem(title: "직접 옮길 때 속도", action: nil, keyEquivalent: ""); title.isEnabled = false
+        menu.addItem(title)
+        let row = NSView(frame: NSRect(x: 0, y: 0, width: 250, height: 28))
+        speedSlider.frame = NSRect(x: 18, y: 4, width: 170, height: 20)
+        speedSlider.minValue = 0; speedSlider.maxValue = 400; speedSlider.isContinuous = true
+        speedSlider.doubleValue = Prefs.animMs; speedSlider.target = self; speedSlider.action = #selector(speedMoved)
+        speedLabel.frame = NSRect(x: 190, y: 6, width: 52, height: 16)
+        speedLabel.alignment = .right; speedLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        speedLabel.stringValue = AppDelegate.msText(Prefs.animMs)
+        row.addSubview(speedSlider); row.addSubview(speedLabel)
+        let rowItem = NSMenuItem(); rowItem.view = row; menu.addItem(rowItem)
+        for (name, ms) in [("즉시", 0.0), ("빠르게 0.15초", 150.0), ("기본 타일링과 같게 0.24초", Prefs.defaultMs), ("느리게 0.35초", 350.0)] {
+            let it = NSMenuItem(title: name, action: #selector(speedPreset(_:)), keyEquivalent: "")
+            it.target = self; it.tag = Int(ms); it.state = Int(Prefs.animMs) == Int(ms) ? .on : .off
+            it.indentationLevel = 1
             menu.addItem(it)
         }
         menu.addItem(.separator())
+
         let nat = NSMenuItem(title: "기본 타일링 먼저 쓰기", action: #selector(toggleNative), keyEquivalent: "")
         nat.target = self; nat.state = Prefs.preferNative ? .on : .off; menu.addItem(nat)
+        let blue = NSMenuItem(title: "직접 옮길 때 파란 테두리로", action: #selector(toggleOutline), keyEquivalent: "")
+        blue.target = self; blue.state = Prefs.liveMove ? .off : .on; menu.addItem(blue)
         let div = NSMenuItem(title: "중간 바", action: #selector(toggleDivider), keyEquivalent: "")
         div.target = self; div.state = Prefs.divider ? .on : .off; menu.addItem(div)
         menu.addItem(.separator())
-        let s = NSMenuItem(title: "설정…", action: #selector(openSettings), keyEquivalent: ","); s.target = self; menu.addItem(s)
+        let s = NSMenuItem(title: "설정… (단축키)", action: #selector(openSettings), keyEquivalent: ","); s.target = self; menu.addItem(s)
         menu.addItem(NSMenuItem(title: "종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
 
-    @objc func runItem(_ i: NSMenuItem) {
-        // 메뉴를 닫은 뒤 원래 앱 창에 적용
-        if let raw = i.representedObject as? String, let a = Action(rawValue: raw) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { run(a) }
-        }
+    let speedSlider = NSSlider()
+    let speedLabel = NSTextField(labelWithString: "")
+    static func msText(_ ms: Double) -> String { ms == 0 ? "즉시" : String(format: "%.2f초", ms / 1000) }
+    @objc func speedMoved() {
+        Prefs.animMs = (speedSlider.doubleValue / 10).rounded() * 10
+        speedLabel.stringValue = AppDelegate.msText(Prefs.animMs)
     }
+    @objc func speedPreset(_ i: NSMenuItem) { Prefs.animMs = Double(i.tag) }
+    @objc func toggleOutline() { Prefs.liveMove.toggle() }
     @objc func toggleNative() { Prefs.preferNative.toggle() }
     @objc func toggleDivider() { Prefs.divider.toggle(); Divider.shared.scan() }
     @objc func openSettings() { settings.show() }

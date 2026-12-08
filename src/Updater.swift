@@ -107,10 +107,11 @@ final class Updater {
         guard sh(["/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mount.path, local.path]).0 == 0 else {
             return "dmg 열기 실패"
         }
-        defer { sh(["/usr/bin/hdiutil", "detach", "-quiet", "-force", mount.path]) }
         let newApp = mount.appendingPathComponent("Tangram.app")
         let staged = work.appendingPathComponent("Tangram.app")
-        guard sh(["/usr/bin/ditto", newApp.path, staged.path]).0 == 0 else { return "복사 실패" }
+        let copied = sh(["/usr/bin/ditto", newApp.path, staged.path]).0 == 0
+        sh(["/usr/bin/hdiutil", "detach", "-quiet", "-force", mount.path])   // 꺼낸 뒤 바로 닫음 (임시 폴더가 깨끗이 지워지게)
+        guard copied else { return "복사 실패" }
 
         // 서명 확인: 지금 앱의 서명 요구사항(같은 인증서·같은 id)을 만족해야 함
         let me = Bundle.main.bundleURL

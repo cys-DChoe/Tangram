@@ -103,9 +103,9 @@ enum Prefs {
         get { store.object(forKey: "preferNative") as? Bool ?? true }
         set { store.set(newValue, forKey: "preferNative") }
     }
-    /// 직접 옮길 때: true = 창 자체를 실시간으로 미끄러뜨림, false = 테두리만 미끄러진 뒤 한 번에 옮김
+    /// 직접 옮길 때: true(기본) = 창 자체를 실시간으로 미끄러뜨림, false = 파란 테두리만 미끄러진 뒤 한 번에 옮김
     static var liveMove: Bool {
-        get { store.object(forKey: "liveMove") as? Bool ?? false }
+        get { store.object(forKey: "liveMove") as? Bool ?? true }
         set { store.set(newValue, forKey: "liveMove") }
     }
     static var divider: Bool {

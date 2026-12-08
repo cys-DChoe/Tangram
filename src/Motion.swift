@@ -12,6 +12,8 @@ final class SpringMotion: NSObject {
     private var link: CADisplayLink?
     private var start: CFTimeInterval = 0
     private var spring = Spring()
+    private var end: Double = 0.25        // 이 시간에 정확히 1 에 도착
+    private var residual: Double = 0      // end 시점에 스프링이 아직 못 간 남은 거리
     private var step: ((Double) -> Void)?
     private var finish: (() -> Void)?
 
@@ -19,6 +21,7 @@ final class SpringMotion: NSObject {
     func run(step: @escaping (Double) -> Void, done: @escaping () -> Void) {
         complete()                                  // 앞 움직임이 안 끝났으면 바로 마무리
         spring = SpringMotion.current
+        (end, residual) = SpringMotion.cut(spring)
         self.step = step; finish = done
         start = CACurrentMediaTime()
         step(0)
@@ -30,17 +33,31 @@ final class SpringMotion: NSObject {
 
     @objc private func tick(_ l: CADisplayLink) {
         let t = CACurrentMediaTime() - start
-        let v = spring.value(target: 1.0, initialVelocity: 0, time: t)
-        let vel = spring.velocity(target: 1.0, initialVelocity: 0, time: t)
-        let settled = t >= spring.settlingDuration || (t > 0.05 && abs(1 - v) < 0.002 && abs(vel) < 0.05)
-        step?(settled ? 1 : v)
-        if settled { complete() }
+        if t >= end { step?(1); complete(); return }
+        step?(SpringMotion.progress(spring, t, end: end, residual: residual))
     }
 
     func complete() {
         link?.invalidate(); link = nil
         let f = finish; finish = nil; step = nil
         f?()
+    }
+
+    /// 스프링 꼬리 자르기.
+    /// 스프링은 끝에서 점점 느려져서 0.98 → 1 의 마지막 2%(1237px 이동이면 약 25px)를 100ms 넘게 1~5px씩 기어감 → 멈추기 직전 걸리는 느낌.
+    /// 남은 거리가 1% 안으로 들어와 다시 안 벗어나는 시간(end)을 찾고, 그때 남은 거리(residual)를 처음부터 조금씩 나눠 더해서
+    /// 곡선 모양은 그대로, end 에 정확히 1 에 닿게 함. (duration 0.24 → 약 0.25초에 끝, 예전엔 0.32초)
+    static let cutTolerance = 0.01
+    static func cut(_ s: Spring) -> (end: Double, residual: Double) {
+        var t = s.settlingDuration
+        while t > 0.01, abs(1 - s.value(target: 1.0, initialVelocity: 0, time: t)) < cutTolerance { t -= 0.001 }
+        let end = max(0.02, t + 0.001)
+        return (end, 1 - s.value(target: 1.0, initialVelocity: 0, time: end))
+    }
+    static func progress(_ s: Spring, _ t: Double, end: Double, residual: Double) -> Double {
+        if t >= end { return 1 }
+        let x = t / end
+        return s.value(target: 1.0, initialVelocity: 0, time: t) + residual * x * x   // 남은 거리를 뒤쪽에 몰아서(가속) 더함
     }
 
     static func lerp(_ a: CGRect, _ b: CGRect, _ p: Double) -> CGRect {

@@ -117,13 +117,15 @@ final class Tiler {
         go(t, from: cur, to: back, native: (Tiler.moveResize, Tiler.restoreNames), remember: false, anyMove: true)
     }
 
-    /// 옆 모니터로 (delta -1 왼쪽, +1 오른쪽). 화면 안에서의 상대 위치·비율을 유지
+    /// 옆 모니터로 (delta -1 왼쪽, +1 오른쪽). 화면 안에서의 상대 위치·비율을 유지. 끝에서는 반대쪽 끝으로 돌아감
     func moveDisplay(_ delta: Int) {
         guard let t = AX.focused(testApp: testApp), let cur = current(t.win) else { return }
         let screens = NSScreen.screens.sorted { $0.frame.minX < $1.frame.minX }
         let now = Geo.screen(for: cur)
-        guard let i = screens.firstIndex(of: now), screens.indices.contains(i + delta) else { return }
-        let a = Geo.visible(now), b = Geo.visible(screens[i + delta])
+        // 끝 화면에서 바깥쪽으로 누르면 반대쪽 끝 화면으로 (돌아가며 이동)
+        guard screens.count > 1, let i = screens.firstIndex(of: now) else { return }
+        let j = ((i + delta) % screens.count + screens.count) % screens.count
+        let a = Geo.visible(now), b = Geo.visible(screens[j])
         let w = min(b.width, cur.width * b.width / a.width), h = min(b.height, cur.height * b.height / a.height)
         var x = b.minX + (cur.minX - a.minX) * b.width / a.width
         var y = b.minY + (cur.minY - a.minY) * b.height / a.height

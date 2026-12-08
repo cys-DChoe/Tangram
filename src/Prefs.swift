@@ -1,0 +1,153 @@
+// 설정 저장 (com.choeyuesub.tangram)
+import AppKit
+import Carbon.HIToolbox
+
+enum Action: String, CaseIterable {
+    case left, right, up, down, fill, restore, center, prevDisplay, nextDisplay
+
+    var label: String {
+        switch self {
+        case .left: return "왼쪽 (반쪽 → 1/4)"
+        case .right: return "오른쪽 (반쪽 → 1/4)"
+        case .up: return "위 (반쪽 → 1/4)"
+        case .down: return "아래 (반쪽 → 1/4)"
+        case .fill: return "화면 채우기"
+        case .restore: return "원래 크기로 되돌리기"
+        case .center: return "가운데로"
+        case .prevDisplay: return "왼쪽 모니터로"
+        case .nextDisplay: return "오른쪽 모니터로"
+        }
+    }
+}
+
+struct Shortcut: Equatable {
+    var key: Int      // 가상 키 코드 (kVK_*)
+    var mods: Int     // Carbon 수식키 (cmdKey | controlKey ...)
+
+    static let cc = cmdKey | controlKey
+    static let defaults: [Action: Shortcut] = [
+        .left: .init(key: kVK_LeftArrow, mods: cc), .right: .init(key: kVK_RightArrow, mods: cc),
+        .up: .init(key: kVK_UpArrow, mods: cc), .down: .init(key: kVK_DownArrow, mods: cc),
+        .fill: .init(key: kVK_UpArrow, mods: optionKey), .restore: .init(key: kVK_DownArrow, mods: optionKey),
+        .prevDisplay: .init(key: kVK_LeftArrow, mods: controlKey | shiftKey),
+        .nextDisplay: .init(key: kVK_RightArrow, mods: controlKey | shiftKey),
+    ]
+
+    var display: String {
+        var s = ""
+        if mods & controlKey != 0 { s += "⌃" }
+        if mods & optionKey != 0 { s += "⌥" }
+        if mods & shiftKey != 0 { s += "⇧" }
+        if mods & cmdKey != 0 { s += "⌘" }
+        return s + Shortcut.keyName(key)
+    }
+
+    static func fromCocoa(_ f: NSEvent.ModifierFlags) -> Int {
+        var m = 0
+        if f.contains(.command) { m |= cmdKey }
+        if f.contains(.control) { m |= controlKey }
+        if f.contains(.option) { m |= optionKey }
+        if f.contains(.shift) { m |= shiftKey }
+        return m
+    }
+
+    static let special: [Int: String] = [
+        kVK_LeftArrow: "←", kVK_RightArrow: "→", kVK_UpArrow: "↑", kVK_DownArrow: "↓",
+        kVK_Return: "↩", kVK_Tab: "⇥", kVK_Space: "Space", kVK_Delete: "⌫", kVK_ForwardDelete: "⌦",
+        kVK_Escape: "⎋", kVK_Home: "↖", kVK_End: "↘", kVK_PageUp: "⇞", kVK_PageDown: "⇟",
+        kVK_F1: "F1", kVK_F2: "F2", kVK_F3: "F3", kVK_F4: "F4", kVK_F5: "F5", kVK_F6: "F6", kVK_F7: "F7",
+        kVK_F8: "F8", kVK_F9: "F9", kVK_F10: "F10", kVK_F11: "F11", kVK_F12: "F12", kVK_F13: "F13",
+        kVK_F14: "F14", kVK_F15: "F15", kVK_F16: "F16", kVK_F17: "F17", kVK_F18: "F18", kVK_F19: "F19", kVK_F20: "F20",
+        kVK_ANSI_KeypadEnter: "⌤",
+    ]
+    static func isFunctionKey(_ k: Int) -> Bool { (special[k] ?? "").hasPrefix("F") }
+
+    /// 키 이름: 특수키 표, 아니면 현재 키보드 배열(영문 기준)로 글자를 구함
+    static func keyName(_ k: Int) -> String {
+        if let s = special[k] { return s }
+        guard let src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let ptr = TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) else { return "#\(k)" }
+        let data = Unmanaged<CFData>.fromOpaque(ptr).takeUnretainedValue() as Data
+        var dead: UInt32 = 0; var len = 0; var chars = [UniChar](repeating: 0, count: 4)
+        let st = data.withUnsafeBytes { raw -> OSStatus in
+            let layout = raw.bindMemory(to: UCKeyboardLayout.self).baseAddress!
+            return UCKeyTranslate(layout, UInt16(k), UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
+                                  OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, 4, &len, &chars)
+        }
+        guard st == noErr, len > 0 else { return "#\(k)" }
+        return String(utf16CodeUnits: chars, count: len).uppercased()
+    }
+}
+
+enum Prefs {
+    // 앱 안에서는 standard 가 같은 영역 (자기 번들 id 로 suiteName 을 주면 nil 이 나옴)
+    static let store: UserDefaults = Bundle.main.bundleIdentifier == "com.choeyuesub.tangram"
+        ? .standard : UserDefaults(suiteName: "com.choeyuesub.tangram")!
+
+    static var animMs: Double {
+        get {
+            if store.object(forKey: "animMs") == nil {   // 처음엔 예전 Snap 설정 값을 가져옴
+                return UserDefaults(suiteName: "com.choeyuesub.snap")?.object(forKey: "ms") as? Double ?? 150
+            }
+            return store.double(forKey: "animMs")
+        }
+        set { store.set(newValue, forKey: "animMs") }
+    }
+    static var preferNative: Bool {
+        get { store.object(forKey: "preferNative") as? Bool ?? true }
+        set { store.set(newValue, forKey: "preferNative") }
+    }
+    static var divider: Bool {
+        get { store.object(forKey: "divider") as? Bool ?? true }
+        set { store.set(newValue, forKey: "divider") }
+    }
+
+    /// 없으면 기본값, 지운 단축키는 key = -1 로 저장
+    static func shortcut(_ a: Action) -> Shortcut? {
+        if let d = store.dictionary(forKey: "key." + a.rawValue), let k = d["key"] as? Int, let m = d["mods"] as? Int {
+            return k < 0 ? nil : Shortcut(key: k, mods: m)
+        }
+        return Shortcut.defaults[a]
+    }
+    static func setShortcut(_ a: Action, _ s: Shortcut?) {
+        store.set(["key": s?.key ?? -1, "mods": s?.mods ?? 0], forKey: "key." + a.rawValue)
+    }
+    static func resetShortcuts() { Action.allCases.forEach { store.removeObject(forKey: "key." + $0.rawValue) } }
+}
+
+/// Carbon 전역 단축키. 앱이 같은 키를 쓰고 있어도 이쪽이 먼저 받음
+enum HotKeys {
+    private static var refs: [EventHotKeyRef] = []
+    private static var handlers: [UInt32: () -> Void] = [:]
+    private(set) static var failed: [Action] = []
+    private static var installed = false
+
+    static func install() {
+        guard !installed else { return }; installed = true
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+            var hk = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                              nil, MemoryLayout<EventHotKeyID>.size, nil, &hk)
+            HotKeys.handlers[hk.id]?()
+            return noErr
+        }, 1, &spec, nil, nil)
+    }
+
+    static func unregisterAll() {
+        refs.forEach { UnregisterEventHotKey($0) }
+        refs.removeAll(); handlers.removeAll(); failed.removeAll()
+    }
+
+    static func registerAll(_ run: @escaping (Action) -> Void) {
+        install(); unregisterAll()
+        for (i, a) in Action.allCases.enumerated() {
+            guard let s = Prefs.shortcut(a) else { continue }
+            var ref: EventHotKeyRef?
+            let id = UInt32(i + 1)
+            let st = RegisterEventHotKey(UInt32(s.key), UInt32(s.mods), EventHotKeyID(signature: OSType(0x54414E47), id: id),
+                                         GetApplicationEventTarget(), 0, &ref)
+            if st == noErr, let r = ref { refs.append(r); handlers[id] = { run(a) } } else { failed.append(a) }
+        }
+    }
+}

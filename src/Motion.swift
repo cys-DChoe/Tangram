@@ -60,6 +60,14 @@ final class SpringMotion: NSObject {
         return s.value(target: 1.0, initialVelocity: 0, time: t) + residual * x * x   // 남은 거리를 뒤쪽에 몰아서(가속) 더함
     }
 
+    /// 픽셀에 맞춘 중간 위치. 네 변을 각각 반올림함.
+    /// (CGRect.integral 은 왼쪽은 내림·오른쪽은 올림이라, 소수점 위치에 따라 폭이 프레임마다 ±1 바뀌어 가장자리가 떨림)
+    static func lerpPixel(_ a: CGRect, _ b: CGRect, _ p: Double) -> CGRect {
+        let r = lerp(a, b, p)
+        let x0 = r.minX.rounded(), y0 = r.minY.rounded(), x1 = r.maxX.rounded(), y1 = r.maxY.rounded()
+        return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+    }
+
     static func lerp(_ a: CGRect, _ b: CGRect, _ p: Double) -> CGRect {
         let k = CGFloat(p)
         return CGRect(x: a.minX + (b.minX - a.minX) * k, y: a.minY + (b.minY - a.minY) * k,

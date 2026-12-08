@@ -145,16 +145,22 @@ final class Tiler {
         recent.append((t.win, to, Date()))
         let token = newToken(t.win)
 
+        // 창 번호(윈도우 서버): 이후 확인은 앱을 거치지 않고 이걸로 읽음
+        let actual = AX.frame(t.win) ?? from
+        let wid = WS.windowID(pid: t.pid, frame: actual)
+        let appName = NSRunningApplication(processIdentifier: t.pid)?.localizedName ?? "?"
+
         if Prefs.preferNative, let n = native,
            // 메뉴의 '누를 수 있음' 표시는 macOS 가 늦게 갱신해서 믿지 않음. 눌러 보고 실제로 움직이는지로 판단
            let item = AX.menuItem(app: t.app, top: n.top, sub: n.sub),
            AXUIElementPerformAction(item, kAXPressAction as CFString) == .success {
             // 메뉴는 눌렸는데 앱이 무시하는 경우가 있어서, 창이 움직이기 시작했는지 확인
-            let start = AX.frame(t.win) ?? from
-            dlog("native pressed [\(NSRunningApplication(processIdentifier: t.pid)?.localizedName ?? "?")]: \(n.sub ?? n.top) from \(from) to \(to)")
-            verify(t, start: start, to: to, token: token, anyMove: anyMove, item: item)
+            dlog("native pressed [\(appName)]: \(n.sub ?? n.top) from \(from) to \(to)")
+            Tracer.shared.record(wid: wid, label: "\(appName) native \(n.sub?.first ?? n.top.first ?? "")", to: to)
+            verify(t, start: actual, to: to, token: token, anyMove: anyMove, item: item, wid: wid)
             return token
         }
+        Tracer.shared.record(wid: wid, label: "\(appName) \(Prefs.liveMove ? "live" : "outline")", to: to)
         animateMove(t, to: to, token: token)
         return token
     }
@@ -167,10 +173,11 @@ final class Tiler {
     /// - 앞 애니메이션이 아직 진행 중이면(macOS 는 그 사이 누른 메뉴를 무시함) 멈출 때까지 기다렸다가 메뉴를 한 번 더 누름
     /// - 다시 눌러도 0.3초 안에 안 움직이면 직접 옮김
     /// anyMove: 시스템이 어디로 옮길지 모르는 동작(되돌리기)은 움직이기만 하면 성공
-    private func verify(_ t: AX.Target, start: CGRect, to: CGRect, token: Int, anyMove: Bool, item: AXUIElement,
+    private func verify(_ t: AX.Target, start: CGRect, to: CGRect, token: Int, anyMove: Bool, item: AXUIElement, wid: CGWindowID?,
                         prev: CGRect? = nil, tick: Int = 0, idle: Int = 0, repressed: Bool = false) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [self] in
-            guard isCurrent(t.win, token), let f = AX.frame(t.win) else { return }
+            // 윈도우 서버에서 읽음 (앱 방해 없음). 창 번호를 못 찾았을 때만 AX
+            guard isCurrent(t.win, token), let f = wid.flatMap(WS.frame) ?? AX.frame(t.win) else { return }
             let last = prev ?? start
             let changing = !Geo.same(last, f, tol: 0.5)
             if Geo.same(f, to, tol: 24) { return }                                          // 도착(타일 여백 포함)
@@ -181,11 +188,11 @@ final class Tiler {
             if !repressed && idle >= 3 {                                                    // 0.12초 멈춰 있음 → 다시 누름
                 dlog("re-press native item")
                 AXUIElementPerformAction(item, kAXPressAction as CFString)
-                verify(t, start: f, to: to, token: token, anyMove: anyMove, item: item, prev: f, tick: tick + 1, idle: 0, repressed: true)
+                verify(t, start: f, to: to, token: token, anyMove: anyMove, item: item, wid: wid, prev: f, tick: tick + 1, idle: 0, repressed: true)
             } else if repressed && idle >= 8 {                                              // 다시 눌러도 0.32초 안 움직임 → 직접
                 animateMove(t, to: to, token: token)
             } else {
-                verify(t, start: start, to: to, token: token, anyMove: anyMove, item: item, prev: f, tick: tick + 1, idle: idle, repressed: repressed)
+                verify(t, start: start, to: to, token: token, anyMove: anyMove, item: item, wid: wid, prev: f, tick: tick + 1, idle: idle, repressed: repressed)
             }
         }
     }
@@ -209,7 +216,7 @@ final class Tiler {
         let writer = AXWriter(win: t.win, from: from, resize: resize)
         liveMotion.run(step: { [self] p in
             guard isCurrent(t.win, token) else { return }
-            writer.submit(SpringMotion.lerp(from, to, p).integral)
+            writer.submit(SpringMotion.lerpPixel(from, to, p))
         }, done: { [self] in
             // 보내 둔 값이 다 들어간 뒤에 마무리
             writer.finish { [self] in
@@ -258,7 +265,7 @@ final class Outline {
         panel.setFrame(Geo.toCocoa(from), display: true)
         panel.orderFrontRegardless()
         motion.run(step: { [self] p in
-            panel.setFrame(Geo.toCocoa(SpringMotion.lerp(from, to, p).integral), display: true)
+            panel.setFrame(Geo.toCocoa(SpringMotion.lerpPixel(from, to, p)), display: true)
         }, done: { [self] in
             done()
             guard gen == generation else { return }

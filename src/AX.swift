@@ -108,3 +108,21 @@ enum AX {
         return nil
     }
 }
+
+/// 윈도우 서버에서 창 위치 읽기. 앱을 거치지 않아서, 시스템 애니메이션 중에 읽어도 그 앱의 그리기를 방해하지 않음.
+/// (AX 로 읽으면 앱 메인 스레드가 답해야 해서, 크롬처럼 무거운 앱은 애니메이션 끝부분이 끊길 수 있음)
+enum WS {
+    static func windowID(pid: pid_t, frame: CGRect) -> CGWindowID? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        for d in list where (d[kCGWindowOwnerPID as String] as? pid_t) == pid && (d[kCGWindowLayer as String] as? Int) == 0 {
+            if let bd = d[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bd),
+               Geo.same(r, frame, tol: 2), let n = d[kCGWindowNumber as String] as? Int { return CGWindowID(n) }
+        }
+        return nil
+    }
+    static func frame(_ id: CGWindowID) -> CGRect? {
+        guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]],
+              let d = list.first, let bd = d[kCGWindowBounds as String] as? NSDictionary else { return nil }
+        return CGRect(dictionaryRepresentation: bd)
+    }
+}

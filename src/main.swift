@@ -120,6 +120,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         up.target = self; up.isEnabled = Updater.shared.state != .checking && Updater.shared.state != .installing; menu.addItem(up)
         let au = NSMenuItem(title: "자동 업데이트", action: #selector(toggleAutoUpdate), keyEquivalent: "")
         au.target = self; au.state = Updater.auto ? .on : .off; menu.addItem(au)
+        let tr = NSMenuItem(title: "움직임 기록 (문제 확인용)", action: #selector(toggleTrace), keyEquivalent: "")
+        tr.target = self; tr.state = Tracer.enabled ? .on : .off; menu.addItem(tr)
         menu.addItem(.separator())
         let s = NSMenuItem(title: "설정… (단축키)", action: #selector(openSettings), keyEquivalent: ","); s.target = self; menu.addItem(s)
         menu.addItem(NSMenuItem(title: "종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
@@ -138,6 +140,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if case .available = Updater.shared.state { Updater.shared.install() } else { Updater.shared.check(userInitiated: true) }
     }
     @objc func toggleAutoUpdate() { Updater.auto.toggle() }
+    @objc func toggleTrace() {
+        Tracer.enabled.toggle()
+        if Tracer.enabled { Tracer.append("## 기록 시작 \(Date()) Tangram \(Updater.shared.current)\n") }
+    }
     @objc func toggleNative() { Prefs.preferNative.toggle() }
     @objc func toggleDivider() { Prefs.divider.toggle(); Divider.shared.scan() }
     @objc func openSettings() { settings.show() }

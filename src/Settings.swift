@@ -70,8 +70,8 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     private let msLabel = NSTextField(labelWithString: "")
     private let bounceSlider = NSSlider(value: 0, minValue: -0.3, maxValue: 0.3, target: nil, action: nil)
     private let bounceLabel = NSTextField(labelWithString: "")
-    private let nativeBox = NSButton(checkboxWithTitle: "macOS 기본 타일링 먼저 쓰기 (시스템 애니메이션, 가장 부드러움)", target: nil, action: nil)
-    private let liveBox = NSButton(checkboxWithTitle: "직접 옮길 때 창 자체를 미끄러뜨리기 (끄면 파란 테두리만 미끄러진 뒤 한 번에 옮김)", target: nil, action: nil)
+    private let nativeBox = NSButton(checkboxWithTitle: "macOS 기본 타일링 먼저 쓰기 (기본 꺼짐 — 화면 폭이 홀수면 끝에서 1px 튕김)", target: nil, action: nil)
+    private let liveBox = NSButton(checkboxWithTitle: "창 자체를 미끄러뜨리기 (끄면 파란 테두리만 미끄러진 뒤 한 번에 옮김)", target: nil, action: nil)
     private let dividerBox = NSButton(checkboxWithTitle: "나란히 붙은 두 창 사이에 중간 바 (끌어서 두 창 크기 같이 조절)", target: nil, action: nil)
     private let loginBox = NSButton(checkboxWithTitle: "로그인할 때 자동 실행", target: nil, action: nil)
     var onShortcutsChanged: (() -> Void)?
@@ -124,7 +124,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         stack.addArrangedSubview(header("움직임"))
         nativeBox.target = self; nativeBox.action = #selector(toggles)
         stack.addArrangedSubview(nativeBox)
-        stack.addArrangedSubview(note("기본 타일링 메뉴가 없는 앱(IntelliJ 같은 자바 앱 등)은 Tangram 이 직접 옮기고, 같은 스프링 곡선으로 창을 직접 미끄러뜨림."))
+        stack.addArrangedSubview(note("꺼져 있으면 모든 앱을 Tangram 이 시스템 스프링 곡선으로 직접 옮기고, 정수 픽셀 목표에 정확히 멈춤."))
         slider.target = self; slider.action = #selector(sliderMoved); slider.isContinuous = true
         slider.widthAnchor.constraint(equalToConstant: 260).isActive = true
         msLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)

@@ -90,8 +90,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
 
-        // 속도: 직접 옮길 때 스프링 시간 (기본 타일링 메뉴가 없는 앱). 시스템 애니메이션 속도는 macOS 가 정함
-        let title = NSMenuItem(title: "직접 옮길 때 속도", action: nil, keyEquivalent: ""); title.isEnabled = false
+        // 속도: 스프링 시간 (설정에서 '기본 타일링 먼저 쓰기'를 켠 경우 그 앱들은 macOS 가 정한 속도)
+        let title = NSMenuItem(title: "속도", action: nil, keyEquivalent: ""); title.isEnabled = false
         menu.addItem(title)
         let row = NSView(frame: NSRect(x: 0, y: 0, width: 250, height: 28))
         speedSlider.frame = NSRect(x: 18, y: 4, width: 170, height: 20)
@@ -110,9 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
 
-        let nat = NSMenuItem(title: "기본 타일링 먼저 쓰기", action: #selector(toggleNative), keyEquivalent: "")
-        nat.target = self; nat.state = Prefs.preferNative ? .on : .off; menu.addItem(nat)
-        let blue = NSMenuItem(title: "직접 옮길 때 파란 테두리로", action: #selector(toggleOutline), keyEquivalent: "")
+        let blue = NSMenuItem(title: "파란 테두리로 옮기기", action: #selector(toggleOutline), keyEquivalent: "")
         blue.target = self; blue.state = Prefs.liveMove ? .off : .on; menu.addItem(blue)
         let div = NSMenuItem(title: "중간 바", action: #selector(toggleDivider), keyEquivalent: "")
         div.target = self; div.state = Prefs.divider ? .on : .off; menu.addItem(div)

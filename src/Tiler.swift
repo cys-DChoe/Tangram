@@ -17,6 +17,7 @@ final class Tiler {
     private var recent: [(win: AXUIElement, target: CGRect, at: Date)] = []
     // 되돌리기용: 처음 배치하기 전 크기
     fileprivate var saved: [(win: AXUIElement, frame: CGRect, tiled: CGRect)] = []
+    fileprivate var dragMotion: SpringMotion { Tiler.dragMotionShared }
     fileprivate var dragCandidate: (win: AXUIElement, wid: CGWindowID, start: CGRect, original: CGRect)?
     private let outline = Outline()
     // 창마다 마지막 동작 번호. 늦게 도착한 확인·보정·재시도가 더 새 동작을 덮어쓰지 않게 함
@@ -283,10 +284,12 @@ final class AXWriter {
     }
 }
 
-// MARK: 끌어서 옮기면 원래 크기로
+// MARK: 끌어서 옮기면 원래 크기로 (스프링 애니메이션)
 // Tangram 으로 배치해 둔 창의 제목 막대를 마우스·트랙패드로 끌기 시작하면, 배치 전 크기로 돌아감.
 // 커서가 창의 같은 비율 위치에 있도록 가로 위치를 맞춰서, 잡은 자리가 손에서 벗어나지 않게 함.
 extension Tiler {
+    static let dragMotionShared = SpringMotion()
+
     func startDragRestore() {
         NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] e in
             guard let self, Prefs.restoreOnDrag else { return }
@@ -327,13 +330,22 @@ extension Tiler {
         guard moved else { return }
         dragCandidate = nil
         let m = Geo.mouseAX()
-        let size = c.original.size
-        // 커서가 창 가로의 같은 비율 위치에 오도록
-        let ratio = f.width > 0 ? (m.x - f.minX) / f.width : 0.5
-        let x = (m.x - ratio * size.width).rounded()
-        AX.setSize(c.win, size)
-        AX.setPos(c.win, CGPoint(x: x, y: f.minY))
+        let ratio = f.width > 0 ? (m.x - f.minX) / f.width : 0.5   // 커서가 창 가로의 같은 비율 위치에 오도록
+        let from = f.size, size = c.original.size
+        let grabY = m.y - f.minY
         if let i = saved.lastIndex(where: { CFEqual($0.win, c.win) }) { saved.remove(at: i) }
+        // 같은 스프링으로 크기를 바꾸면서, 매 프레임 지금 커서 위치에 맞춰 창 위치를 잡음
+        let writer = AXWriter(win: c.win, from: f, resize: true)
+        func frameAt(_ p: Double) -> CGRect {
+            let k = CGFloat(p)
+            let w = (from.width + (size.width - from.width) * k).rounded()
+            let h = (from.height + (size.height - from.height) * k).rounded()
+            let mm = Geo.mouseAX()
+            // 세로는 처음 잡은 높이(제목 막대 안 위치)를 그대로 유지 → 끄는 손을 그대로 따라감
+            return CGRect(x: (mm.x - ratio * w).rounded(), y: (mm.y - grabY).rounded(), width: w, height: h)
+        }
+        if Prefs.animMs <= 0 { writer.submit(frameAt(1)); return }
+        dragMotion.run(step: { p in writer.submit(frameAt(p)) }, done: { writer.submit(frameAt(1)) })
         dlog("drag restore to \(size)")
     }
 }

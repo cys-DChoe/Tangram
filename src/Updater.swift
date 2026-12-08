@@ -21,9 +21,9 @@ final class Updater {
     }
 
     func start() {
-        // 켜고 10초 뒤, 그다음 6시간마다
+        // 켜고 10초 뒤, 그다음 하루에 한 번
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.check(userInitiated: false) }
-        timer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in self?.check(userInitiated: false) }
+        timer = Timer.scheduledTimer(withTimeInterval: 24 * 3600, repeats: true) { [weak self] _ in self?.check(userInitiated: false) }
     }
 
     static func newer(_ a: String, than b: String) -> Bool {

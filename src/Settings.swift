@@ -70,7 +70,6 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     private let msLabel = NSTextField(labelWithString: "")
     private let bounceSlider = NSSlider(value: 0, minValue: -0.3, maxValue: 0.3, target: nil, action: nil)
     private let bounceLabel = NSTextField(labelWithString: "")
-    private let nativeBox = NSButton(checkboxWithTitle: "macOS 기본 타일링 먼저 쓰기 (기본 꺼짐 — 화면 폭이 홀수면 끝에서 1px 튕김)", target: nil, action: nil)
     private let liveBox = NSButton(checkboxWithTitle: "창 자체를 미끄러뜨리기 (끄면 파란 테두리만 미끄러진 뒤 한 번에 옮김)", target: nil, action: nil)
     private let dividerBox = NSButton(checkboxWithTitle: "나란히 붙은 두 창 사이에 중간 바 (끌어서 두 창 크기 같이 조절)", target: nil, action: nil)
     private let loginBox = NSButton(checkboxWithTitle: "로그인할 때 자동 실행", target: nil, action: nil)
@@ -122,9 +121,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
 
         // 동작
         stack.addArrangedSubview(header("움직임"))
-        nativeBox.target = self; nativeBox.action = #selector(toggles)
-        stack.addArrangedSubview(nativeBox)
-        stack.addArrangedSubview(note("꺼져 있으면 모든 앱을 Tangram 이 시스템 스프링 곡선으로 직접 옮기고, 정수 픽셀 목표에 정확히 멈춤."))
+        stack.addArrangedSubview(note("모든 앱을 Tangram 이 시스템 스프링 곡선으로 직접 옮기고, 정수 픽셀 목표에 정확히 멈춤."))
         slider.target = self; slider.action = #selector(sliderMoved); slider.isContinuous = true
         slider.widthAnchor.constraint(equalToConstant: 260).isActive = true
         msLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
@@ -137,7 +134,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         let l2 = NSTextField(labelWithString: "튕김"); l2.widthAnchor.constraint(equalToConstant: 90).isActive = true
         let bRow = NSStackView(views: [l2, bounceSlider, bounceLabel]); bRow.spacing = 8
         stack.addArrangedSubview(bRow)
-        let defaults = NSButton(title: "기본 타일링과 같게 (0.24초 · 튕김 0)", target: self, action: #selector(motionDefaults))
+        let defaults = NSButton(title: "기본값 (0.24초 · 튕김 0)", target: self, action: #selector(motionDefaults))
         stack.addArrangedSubview(defaults)
         stack.addArrangedSubview(note("macOS 기본 타일링 애니메이션을 재 보니 감쇠 스프링이었음. 같은 시스템 스프링(Spring(duration:bounce:))으로 그림."))
         liveBox.target = self; liveBox.action = #selector(toggles)
@@ -166,7 +163,6 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         failedLabel.stringValue = warn.joined(separator: "\n")
         slider.doubleValue = Prefs.animMs; msLabel.stringValue = Prefs.animMs == 0 ? "즉시" : "\(Int(Prefs.animMs))ms"
         bounceSlider.doubleValue = Prefs.bounce; bounceLabel.stringValue = String(format: "%.2f", Prefs.bounce)
-        nativeBox.state = Prefs.preferNative ? .on : .off
         dividerBox.state = Prefs.divider ? .on : .off
         liveBox.state = Prefs.liveMove ? .on : .off
         loginBox.state = SMAppService.mainApp.status == .enabled ? .on : .off
@@ -191,7 +187,6 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         msLabel.stringValue = Prefs.animMs == 0 ? "즉시" : "\(Int(Prefs.animMs))ms"
     }
     @objc private func toggles() {
-        Prefs.preferNative = nativeBox.state == .on
         Prefs.divider = dividerBox.state == .on
         Prefs.liveMove = liveBox.state == .on
         Divider.shared.scan()

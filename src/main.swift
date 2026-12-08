@@ -90,7 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
 
-        // 속도: 스프링 시간 (설정에서 '기본 타일링 먼저 쓰기'를 켠 경우 그 앱들은 macOS 가 정한 속도)
+        // 속도: 스프링 시간
         let title = NSMenuItem(title: "속도", action: nil, keyEquivalent: ""); title.isEnabled = false
         menu.addItem(title)
         let row = NSView(frame: NSRect(x: 0, y: 0, width: 250, height: 28))
@@ -102,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         speedLabel.stringValue = AppDelegate.msText(Prefs.animMs)
         row.addSubview(speedSlider); row.addSubview(speedLabel)
         let rowItem = NSMenuItem(); rowItem.view = row; menu.addItem(rowItem)
-        for (name, ms) in [("즉시", 0.0), ("빠르게 0.15초", 150.0), ("기본 타일링과 같게 0.24초", Prefs.defaultMs), ("느리게 0.35초", 350.0)] {
+        for (name, ms) in [("즉시", 0.0), ("빠르게 0.15초", 150.0), ("기본 0.24초", Prefs.defaultMs), ("느리게 0.35초", 350.0)] {
             let it = NSMenuItem(title: name, action: #selector(speedPreset(_:)), keyEquivalent: "")
             it.target = self; it.tag = Int(ms); it.state = Int(Prefs.animMs) == Int(ms) ? .on : .off
             it.indentationLevel = 1
@@ -144,7 +144,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if Tracer.enabled { Tracer.append("## 기록 시작 \(Date()) Tangram \(Updater.shared.current)\n") }
         Tracer.shared.watchSystemKeys()
     }
-    @objc func toggleNative() { Prefs.preferNative.toggle() }
     @objc func toggleDivider() { Prefs.divider.toggle(); Divider.shared.scan() }
     @objc func openSettings() { settings.show() }
 }

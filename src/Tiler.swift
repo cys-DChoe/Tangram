@@ -1,6 +1,6 @@
 // 창 배치: 반쪽 / 1/4 / 채우기 / 되돌리기 / 다른 모니터로.
-// 1) macOS 기본 타일링 메뉴(윈도우 → 이동 및 크기 조절)를 눌러 시스템 애니메이션으로 옮김 — 부드러움
-// 2) 메뉴가 없거나(IntelliJ 같은 자바 앱 등) 눌러도 안 움직이면, 직접 옮김 + 테두리 애니메이션
+// 모든 앱을 Tangram 이 직접 옮김: 시스템 스프링 곡선(Motion.swift)으로 창을 미끄러뜨리고 정수 픽셀 목표에 정확히 멈춤.
+// (macOS 기본 타일링은 화면 폭이 홀수면 도착 뒤 1px 튕기고 끝을 기어가서 쓰지 않음)
 import AppKit
 import QuartzCore
 
@@ -12,17 +12,6 @@ func dlog(_ s: @autoclosure () -> String) { if debug { print(s()) } }
 final class Tiler {
     static let shared = Tiler()
     var testApp: String? = nil
-
-    // 메뉴 이름 (한국어 / 영어)
-    static let moveResize = ["이동 및 크기 조절", "Move & Resize"]
-    static let fillNames = ["채우기", "Fill"]
-    static let centerNames = ["중앙 정렬", "Center"]
-    static let restoreNames = ["이전 크기로 돌아가기", "Return to Previous Size"]
-    static let cellNames: [String: [String]] = [
-        "LF": ["왼쪽", "Left"], "RF": ["오른쪽", "Right"], "FT": ["상단", "Top"], "FB": ["하단", "Bottom"],
-        "LT": ["왼쪽 상단", "Top Left"], "RT": ["오른쪽 상단", "Top Right"],
-        "LB": ["왼쪽 하단", "Bottom Left"], "RB": ["오른쪽 하단", "Bottom Right"],
-    ].mapValues { $0.map { $0.precomposedStringWithCanonicalMapping } }
 
     // 연달아 누를 때: 시스템 애니메이션 도중엔 창 위치가 중간값이라, 0.6초 안의 마지막 목표를 현재 위치로 봄
     private var recent: [(win: AXUIElement, target: CGRect, at: Date)] = []
@@ -83,40 +72,28 @@ final class Tiler {
 
         let target = CGRect(x: nc == "R" ? vf.minX + hw : vf.minX, y: nr == "B" ? vf.minY + hh : vf.minY,
                             width: nc == "F" ? vf.width : hw, height: nr == "F" ? vf.height : hh).integral
-        let key = String([nc, nr])
-        let native: (top: [String], sub: [String]?)? = key == "FF"
-            ? (Tiler.fillNames, nil)
-            : Tiler.cellNames[key].map { (Tiler.moveResize, $0) }
-        go(t, from: cur, to: target, native: native)
+        go(t, from: cur, to: target)
     }
 
     func fill() {
         guard let t = AX.focused(testApp: testApp), let cur = current(t.win) else { return }
         let vf = Geo.visible(Geo.screen(for: cur))
-        go(t, from: cur, to: vf.integral, native: (Tiler.fillNames, nil))
+        go(t, from: cur, to: vf.integral)
     }
 
     func center() {
         guard let t = AX.focused(testApp: testApp), let cur = current(t.win) else { return }
         let vf = Geo.visible(Geo.screen(for: cur))
         let w = min(cur.width, vf.width), h = min(cur.height, vf.height)
-        go(t, from: cur, to: CGRect(x: vf.midX - w / 2, y: vf.midY - h / 2, width: w, height: h).integral,
-           native: (Tiler.centerNames, nil))
+        go(t, from: cur, to: CGRect(x: vf.midX - w / 2, y: vf.midY - h / 2, width: w, height: h).integral)
     }
 
     func restore() {
         guard let t = AX.focused(testApp: testApp), let cur = current(t.win) else { return }
-        guard let i = savedIndex(t.win) else {
-            // 우리가 기억한 크기가 없으면 시스템 메뉴만 시도
-            if let item = AX.menuItem(app: t.app, top: Tiler.moveResize, sub: Tiler.restoreNames) {
-                AXUIElementPerformAction(item, kAXPressAction as CFString)
-            }
-            return
-        }
+        guard let i = savedIndex(t.win) else { return }   // Tangram 이 옮긴 적 없는 창은 그대로
         let back = saved[i].frame
         saved.remove(at: i)
-        // 시스템 "이전 크기로 돌아가기"가 먹으면 그 결과를 그대로 씀(시스템 애니메이션). 안 먹는 앱만 기억한 크기로 직접 옮김
-        go(t, from: cur, to: back, native: (Tiler.moveResize, Tiler.restoreNames), remember: false, anyMove: true)
+        go(t, from: cur, to: back, remember: false)
     }
 
     /// 옆 모니터로 (delta -1 왼쪽, +1 오른쪽). 화면 안에서의 상대 위치·비율을 유지. 끝에서는 반대쪽 끝으로 돌아감
@@ -132,69 +109,24 @@ final class Tiler {
         var x = b.minX + (cur.minX - a.minX) * b.width / a.width
         var y = b.minY + (cur.minY - a.minY) * b.height / a.height
         x = min(max(x, b.minX), b.maxX - w); y = min(max(y, b.minY), b.maxY - h)
-        go(t, from: cur, to: CGRect(x: x, y: y, width: w, height: h).integral, native: nil, remember: false)
+        go(t, from: cur, to: CGRect(x: x, y: y, width: w, height: h).integral, remember: false)
     }
 
     // MARK: 실행
 
     @discardableResult
-    private func go(_ t: AX.Target, from: CGRect, to: CGRect, native: (top: [String], sub: [String]?)?,
-                    remember rem: Bool = true, anyMove: Bool = false) -> Int? {
+    private func go(_ t: AX.Target, from: CGRect, to: CGRect, remember rem: Bool = true) -> Int? {
         if Geo.same(from, to, tol: 2) { return nil }
         if rem { remember(t.win, from: from, to: to) }
         recent.append((t.win, to, Date()))
         let token = newToken(t.win)
-
-        // 창 번호(윈도우 서버): 이후 확인은 앱을 거치지 않고 이걸로 읽음
-        let actual = AX.frame(t.win) ?? from
-        let wid = WS.windowID(pid: t.pid, frame: actual)
-        let appName = NSRunningApplication(processIdentifier: t.pid)?.localizedName ?? "?"
-
-        if Prefs.preferNative, let n = native,
-           // 메뉴의 '누를 수 있음' 표시는 macOS 가 늦게 갱신해서 믿지 않음. 눌러 보고 실제로 움직이는지로 판단
-           let item = AX.menuItem(app: t.app, top: n.top, sub: n.sub),
-           AXUIElementPerformAction(item, kAXPressAction as CFString) == .success {
-            // 메뉴는 눌렸는데 앱이 무시하는 경우가 있어서, 창이 움직이기 시작했는지 확인
-            dlog("native pressed [\(appName)]: \(n.sub ?? n.top) from \(from) to \(to)")
-            Tracer.shared.record(wid: wid, label: "\(appName) native \(n.sub?.first ?? n.top.first ?? "")", to: to)
-            verify(t, start: actual, to: to, token: token, anyMove: anyMove, item: item, wid: wid)
-            return token
+        if Tracer.enabled {
+            let actual = AX.frame(t.win) ?? from
+            let appName = NSRunningApplication(processIdentifier: t.pid)?.localizedName ?? "?"
+            Tracer.shared.record(wid: WS.windowID(pid: t.pid, frame: actual), label: "\(appName) \(Prefs.liveMove ? "live" : "outline")", to: to)
         }
-        Tracer.shared.record(wid: wid, label: "\(appName) \(Prefs.liveMove ? "live" : "outline")", to: to)
         animateMove(t, to: to, token: token)
         return token
-    }
-
-    private static func distance(_ a: CGRect, _ b: CGRect) -> CGFloat {
-        abs(a.minX - b.minX) + abs(a.minY - b.minY) + abs(a.width - b.width) + abs(a.height - b.height)
-    }
-
-    /// 시스템이 실제로 목표 쪽으로 옮기기 시작했는지 0.04초마다 확인.
-    /// - 앞 애니메이션이 아직 진행 중이면(macOS 는 그 사이 누른 메뉴를 무시함) 멈출 때까지 기다렸다가 메뉴를 한 번 더 누름
-    /// - 다시 눌러도 0.3초 안에 안 움직이면 직접 옮김
-    /// anyMove: 시스템이 어디로 옮길지 모르는 동작(되돌리기)은 움직이기만 하면 성공
-    private func verify(_ t: AX.Target, start: CGRect, to: CGRect, token: Int, anyMove: Bool, item: AXUIElement, wid: CGWindowID?,
-                        prev: CGRect? = nil, tick: Int = 0, idle: Int = 0, repressed: Bool = false) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [self] in
-            // 윈도우 서버에서 읽음 (앱 방해 없음). 창 번호를 못 찾았을 때만 AX
-            guard isCurrent(t.win, token), let f = wid.flatMap(WS.frame) ?? AX.frame(t.win) else { return }
-            let last = prev ?? start
-            let changing = !Geo.same(last, f, tol: 0.5)
-            if Geo.same(f, to, tol: 24) { return }                                          // 도착(타일 여백 포함)
-            if changing && (anyMove || Tiler.distance(f, to) < Tiler.distance(last, to)) { return }   // 목표 쪽으로 가는 중
-            let idle = changing ? 0 : idle + 1                                             // 멈춰 있는 틱 수
-            dlog("native wait tick \(tick) idle \(idle) changing \(changing) frame \(f)")
-            if tick > 40 { animateMove(t, to: to, token: token); return }                   // 1.6초 넘으면 포기
-            if !repressed && idle >= 3 {                                                    // 0.12초 멈춰 있음 → 다시 누름
-                dlog("re-press native item")
-                AXUIElementPerformAction(item, kAXPressAction as CFString)
-                verify(t, start: f, to: to, token: token, anyMove: anyMove, item: item, wid: wid, prev: f, tick: tick + 1, idle: 0, repressed: true)
-            } else if repressed && idle >= 8 {                                              // 다시 눌러도 0.32초 안 움직임 → 직접
-                animateMove(t, to: to, token: token)
-            } else {
-                verify(t, start: start, to: to, token: token, anyMove: anyMove, item: item, wid: wid, prev: f, tick: tick + 1, idle: idle, repressed: repressed)
-            }
-        }
     }
 
     private func animateMove(_ t: AX.Target, to: CGRect, token: Int) {

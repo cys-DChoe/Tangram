@@ -99,11 +99,6 @@ enum Prefs {
         get { store.object(forKey: "bounce") as? Double ?? 0 }
         set { store.set(newValue, forKey: "bounce") }
     }
-    static var preferNative: Bool {
-        // 0.3.0 부터 기본 끔: Tangram 스프링이 정수 픽셀에 정확히 멈춤. 기본 타일링은 화면 폭이 홀수면 끝에서 1px 튕김
-        get { store.object(forKey: "preferNative") as? Bool ?? false }
-        set { store.set(newValue, forKey: "preferNative") }
-    }
     /// 직접 옮길 때: true(기본) = 창 자체를 실시간으로 미끄러뜨림, false = 파란 테두리만 미끄러진 뒤 한 번에 옮김
     static var liveMove: Bool {
         get { store.object(forKey: "liveMove") as? Bool ?? true }

@@ -86,27 +86,6 @@ enum AX {
         let ws = attr(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
         return ws.first { frame($0).map { Geo.same($0, r, tol: 4) } ?? false }
     }
-
-    /// 앱 메뉴 막대에서 항목 찾기. sub 가 있으면 top 이름의 하위 메뉴 안에서 찾음.
-    /// 윈도우 메뉴는 보통 끝에서 두 번째라 뒤에서부터 훑음.
-    static func menuItem(app: AXUIElement, top: [String], sub: [String]? = nil) -> AXUIElement? {
-        guard let barRef = attr(app, kAXMenuBarAttribute) else { return nil }
-        let bar = barRef as! AXUIElement
-        // 윈도우 메뉴 = "이동 및 크기 조절" 항목이 있는 메뉴. 다른 메뉴의 같은 이름(편집 → 채우기 등)은 건드리지 않음
-        let moveResize = ["이동 및 크기 조절", "Move & Resize"].map { $0.precomposedStringWithCanonicalMapping }
-        for barItem in children(bar).dropFirst().reversed() {
-            guard let menu = children(barItem).first else { continue }
-            let items = children(menu)
-            let titles = items.map(title)
-            guard titles.contains(where: moveResize.contains) else { continue }
-            for (it, name) in zip(items, titles) where top.contains(name) {
-                guard let sub = sub else { return it }
-                if let m = children(it).first, let x = children(m).first(where: { sub.contains(title($0)) }) { return x }
-            }
-            return nil
-        }
-        return nil
-    }
 }
 
 /// 윈도우 서버에서 창 위치 읽기. 앱을 거치지 않아서, 시스템 애니메이션 중에 읽어도 그 앱의 그리기를 방해하지 않음.

@@ -106,20 +106,15 @@ final class Tiler {
         guard let t = AX.focused(testApp: testApp), let cur = current(t.win) else { return }
         guard let i = savedIndex(t.win) else {
             // 우리가 기억한 크기가 없으면 시스템 메뉴만 시도
-            if let item = AX.menuItem(app: t.app, top: Tiler.moveResize, sub: Tiler.restoreNames), AX.enabled(item) {
+            if let item = AX.menuItem(app: t.app, top: Tiler.moveResize, sub: Tiler.restoreNames) {
                 AXUIElementPerformAction(item, kAXPressAction as CFString)
             }
             return
         }
         let back = saved[i].frame
         saved.remove(at: i)
-        guard let token = go(t, from: cur, to: back, native: (Tiler.moveResize, Tiler.restoreNames), remember: false) else { return }
-        // 시스템 "이전 크기"는 macOS 가 기억한 크기라 Tangram 이 기억한 크기와 다를 수 있음 → 끝난 뒤 다르면 맞춰 줌
-        // (그 사이 다른 동작을 했으면 건드리지 않음)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [self] in
-            guard isCurrent(t.win, token) else { return }
-            if let f = AX.frame(t.win), !Geo.same(f, back, tol: 4) { dlog("restore correct \(f) -> \(back)"); animateMove(t, to: back, token: token) }
-        }
+        // 시스템 "이전 크기로 돌아가기"가 먹으면 그 결과를 그대로 씀(시스템 애니메이션). 안 먹는 앱만 기억한 크기로 직접 옮김
+        go(t, from: cur, to: back, native: (Tiler.moveResize, Tiler.restoreNames), remember: false, anyMove: true)
     }
 
     /// 옆 모니터로 (delta -1 왼쪽, +1 오른쪽). 화면 안에서의 상대 위치·비율을 유지
@@ -139,19 +134,21 @@ final class Tiler {
     // MARK: 실행
 
     @discardableResult
-    private func go(_ t: AX.Target, from: CGRect, to: CGRect, native: (top: [String], sub: [String]?)?, remember rem: Bool = true) -> Int? {
+    private func go(_ t: AX.Target, from: CGRect, to: CGRect, native: (top: [String], sub: [String]?)?,
+                    remember rem: Bool = true, anyMove: Bool = false) -> Int? {
         if Geo.same(from, to, tol: 2) { return nil }
         if rem { remember(t.win, from: from, to: to) }
         recent.append((t.win, to, Date()))
         let token = newToken(t.win)
 
         if Prefs.preferNative, let n = native,
-           let item = AX.menuItem(app: t.app, top: n.top, sub: n.sub), AX.enabled(item),
+           // 메뉴의 '누를 수 있음' 표시는 macOS 가 늦게 갱신해서 믿지 않음. 눌러 보고 실제로 움직이는지로 판단
+           let item = AX.menuItem(app: t.app, top: n.top, sub: n.sub),
            AXUIElementPerformAction(item, kAXPressAction as CFString) == .success {
             // 메뉴는 눌렸는데 앱이 무시하는 경우가 있어서, 창이 움직이기 시작했는지 확인
             let start = AX.frame(t.win) ?? from
             dlog("native pressed: \(n.sub ?? n.top) from \(from) to \(to)")
-            verify(t, start: start, to: to, tries: 0, token: token)
+            verify(t, start: start, to: to, token: token, anyMove: anyMove, item: item)
             return token
         }
         animateMove(t, to: to, token: token)
@@ -162,14 +159,30 @@ final class Tiler {
         abs(a.minX - b.minX) + abs(a.minY - b.minY) + abs(a.width - b.width) + abs(a.height - b.height)
     }
 
-    /// 시스템이 실제로 목표 쪽으로 옮기기 시작했는지 확인. 아니면 0.3초 뒤 직접 옮김
-    private func verify(_ t: AX.Target, start: CGRect, to: CGRect, tries: Int, token: Int) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [self] in
+    /// 시스템이 실제로 목표 쪽으로 옮기기 시작했는지 0.04초마다 확인.
+    /// - 앞 애니메이션이 아직 진행 중이면(macOS 는 그 사이 누른 메뉴를 무시함) 멈출 때까지 기다렸다가 메뉴를 한 번 더 누름
+    /// - 다시 눌러도 0.3초 안에 안 움직이면 직접 옮김
+    /// anyMove: 시스템이 어디로 옮길지 모르는 동작(되돌리기)은 움직이기만 하면 성공
+    private func verify(_ t: AX.Target, start: CGRect, to: CGRect, token: Int, anyMove: Bool, item: AXUIElement,
+                        prev: CGRect? = nil, tick: Int = 0, idle: Int = 0, repressed: Bool = false) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [self] in
             guard isCurrent(t.win, token), let f = AX.frame(t.win) else { return }
-            // 목표에 가까워졌으면 진행 중, 이미 목표 근처(타일 여백 포함)면 그대로 둠
-            if Tiler.distance(f, to) < Tiler.distance(start, to) - 2 || Geo.same(f, to, tol: 24) { return }
-            dlog("native not moving (try \(tries)) frame \(f)")
-            if tries < 5 { verify(t, start: start, to: to, tries: tries + 1, token: token) } else { animateMove(t, to: to, token: token) }
+            let last = prev ?? start
+            let changing = !Geo.same(last, f, tol: 0.5)
+            if Geo.same(f, to, tol: 24) { return }                                          // 도착(타일 여백 포함)
+            if changing && (anyMove || Tiler.distance(f, to) < Tiler.distance(last, to)) { return }   // 목표 쪽으로 가는 중
+            let idle = changing ? 0 : idle + 1                                             // 멈춰 있는 틱 수
+            dlog("native wait tick \(tick) idle \(idle) changing \(changing) frame \(f)")
+            if tick > 40 { animateMove(t, to: to, token: token); return }                   // 1.6초 넘으면 포기
+            if !repressed && idle >= 3 {                                                    // 0.12초 멈춰 있음 → 다시 누름
+                dlog("re-press native item")
+                AXUIElementPerformAction(item, kAXPressAction as CFString)
+                verify(t, start: f, to: to, token: token, anyMove: anyMove, item: item, prev: f, tick: tick + 1, idle: 0, repressed: true)
+            } else if repressed && idle >= 8 {                                              // 다시 눌러도 0.32초 안 움직임 → 직접
+                animateMove(t, to: to, token: token)
+            } else {
+                verify(t, start: start, to: to, token: token, anyMove: anyMove, item: item, prev: f, tick: tick + 1, idle: idle, repressed: repressed)
+            }
         }
     }
 

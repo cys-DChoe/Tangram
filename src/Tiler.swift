@@ -61,11 +61,24 @@ final class Tiler {
 
         let vertical = dir == .up || dir == .down
         let want: Character = [Dir.left: "L", .right: "R", .up: "T", .down: "B"][dir]!
+
+        // 좌/우 반쪽에서 같은 쪽(막힌 쪽)을 또 누르면 옆 화면으로 넘김. 넘어간 화면에선 이어지는 쪽 반쪽에 놓음
+        // (오른쪽 반 → 다음 화면 왼쪽 반). 끝 화면이면 반대쪽 끝 화면으로 돌아감
+        if let c = col, row == "F", c != "F", !vertical, want == c {
+            let screens = NSScreen.screens.sorted { $0.frame.minX < $1.frame.minX }
+            if screens.count > 1, let i = screens.firstIndex(of: Geo.screen(for: cur)) {
+                let n = screens.count, j = ((i + (want == "R" ? 1 : -1)) % n + n) % n
+                let v = Geo.visible(screens[j]), half = v.width / 2
+                let target = CGRect(x: want == "R" ? v.minX : v.minX + half, y: v.minY, width: half, height: v.height).integral
+                go(t, from: cur, to: target)
+                return
+            }
+        }
         var nc: Character, nr: Character
         if let c = col, let r = row, c != "F", r == "F", vertical { nc = c; nr = want }            // 왼/오 반쪽 → 1/4
         else if let c = col, let r = row, c == "F", r != "F", !vertical { nc = want; nr = r }      // 위/아래 반쪽 → 1/4
-        else if let c = col, let r = row, c != "F", r != "F" {                                     // 1/4 → 옆 칸, 막힌 쪽이면 그쪽 반쪽(좌/우)으로
-            if vertical { nc = c; nr = (want == r) ? "F" : want }
+        else if let c = col, let r = row, c != "F", r != "F" {                                     // 1/4 → 옆 칸, 막힌 쪽이면 그쪽 반쪽으로
+            if vertical { if want == r { nc = "F"; nr = r } else { nc = c; nr = want } }            // 예: 오른쪽 위 1/4 에서 ↑ → 위쪽 반
             else if want == c { nc = c; nr = "F" }                                                 // 예: 오른쪽 위 1/4 에서 → → 오른쪽 반
             else { nc = want; nr = r }
         } else if vertical { nc = "F"; nr = want } else { nc = want; nr = "F" }                    // 그 외 → 반쪽

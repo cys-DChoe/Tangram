@@ -45,8 +45,16 @@ xattr -cr "$APP"
 codesign --force --sign "$SIGN_ID" --identifier com.choeyuesub.tangram "$APP"
 codesign --verify "$APP"
 
-ln -s /Applications "$WORK/dmg/Applications"
-hdiutil create -quiet -volname "Tangram" -srcfolder "$WORK/dmg" -fs HFS+ -format UDZO -ov "$WORK/Tangram.dmg"
+# dmg: 열면 왼쪽에 앱, 오른쪽에 Applications, 가운데 화살표 (Mission Slider 와 같은 배치)
+if [ -x tools/.venv/bin/dmgbuild ]; then
+  tools/.venv/bin/dmgbuild -s tools/dmg_settings.py -D app="$APP" -D bg="$PWD/resources/dmg-background.tiff" \
+    "Tangram" "$WORK/Tangram.dmg" >/dev/null
+else
+  echo "(tools/setup_dmgbuild.sh 를 한 번 실행하면 dmg 창에 화살표 배경이 들어감)"
+  ln -s /Applications "$WORK/dmg/Applications"
+  hdiutil create -quiet -volname "Tangram" -srcfolder "$WORK/dmg" -fs HFS+ -format UDZO -ov "$WORK/Tangram.dmg"
+fi
+codesign --force --sign "$SIGN_ID" "$WORK/Tangram.dmg" 2>/dev/null || true
 cp "$WORK/Tangram.dmg" dist/
 echo "만듦: dist/Tangram.dmg (버전 $VER, macOS $MINOS 이상)"
 

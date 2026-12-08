@@ -177,43 +177,33 @@ final class Tiler {
         dlog("direct move to \(to)")
         let ms = Prefs.animMs
         guard ms > 0, let from = AX.frame(t.win) else { place(t, to, token: token); return }
-        if Prefs.liveMove { live(t, from: from, to: to, seconds: ms / 1000, token: token); return }
-        outline.slide(from: from, to: to, seconds: ms / 1000) { [self] in
+        if Prefs.liveMove { live(t, from: from, to: to, token: token); return }
+        outline.slide(from: from, to: to) { [self] in
             if isCurrent(t.win, token) { place(t, to, token: token) }
         }
     }
 
-    // 실시간 이동: 화면 주사율에 맞춰 창 위치·크기를 조금씩 바꿈. 부드러움은 그 앱이 얼마나 빨리 다시 그리는지에 달림
-    private var liveTimer: Timer?
-    private var liveDone: (() -> Void)?
-    private func live(_ t: AX.Target, from: CGRect, to: CGRect, seconds: Double, token: Int) {
-        liveTimer?.invalidate(); liveDone?()          // 이전 이동이 안 끝났으면 바로 마무리
-        let start = CACurrentMediaTime()
+    // 실시간 이동: 같은 스프링 곡선으로 매 프레임 창 위치·크기를 바꿈. 부드러움은 그 앱이 얼마나 빨리 다시 그리는지에 달림
+    private let liveMotion = SpringMotion()
+    private func live(_ t: AX.Target, from: CGRect, to: CGRect, token: Int) {
         let resize = !(abs(from.width - to.width) < 1 && abs(from.height - to.height) < 1)
         let enhanced = AX.attr(t.app, "AXEnhancedUserInterface") as? Bool ?? false
         if enhanced { AXUIElementSetAttributeValue(t.app, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse) }
-        liveDone = { [self] in
-            liveDone = nil
-            if isCurrent(t.win, token) { AX.setFrame(t.win, to) }
-            if enhanced { AXUIElementSetAttributeValue(t.app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue) }
-            if isCurrent(t.win, token) { place(t, to, token: token) }
-        }
-        let fps = Double(NSScreen.main?.maximumFramesPerSecond ?? 60)
-        let timer = Timer(timeInterval: 1 / max(60, fps), repeats: true) { [self] tm in
-            let x = min(1, (CACurrentMediaTime() - start) / seconds)
-            let e = x < 0.5 ? 4 * x * x * x : 1 - pow(-2 * x + 2, 3) / 2      // ease-in-out (cubic)
-            func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { (a + (b - a) * CGFloat(e)).rounded() }
-            let r = CGRect(x: lerp(from.minX, to.minX), y: lerp(from.minY, to.minY),
-                           width: lerp(from.width, to.width), height: lerp(from.height, to.height))
+        var last = from
+        liveMotion.run(step: { [self] p in
+            guard isCurrent(t.win, token) else { return }
+            let r = SpringMotion.lerp(from, to, p).integral
+            if r == last { return }
             if resize {
                 // 줄어드는 중엔 크기 먼저, 커지는 중엔 위치 먼저 (화면 끝에서 잘리지 않게)
-                if r.width * r.height < from.width * from.height { AX.setSize(t.win, r.size); AX.setPos(t.win, r.origin) }
+                if r.width * r.height < last.width * last.height { AX.setSize(t.win, r.size); AX.setPos(t.win, r.origin) }
                 else { AX.setPos(t.win, r.origin); AX.setSize(t.win, r.size) }
             } else { AX.setPos(t.win, r.origin) }
-            if x >= 1 { tm.invalidate(); liveTimer = nil; liveDone?() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        liveTimer = timer
+            last = r
+        }, done: { [self] in
+            if enhanced { AXUIElementSetAttributeValue(t.app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue) }
+            if isCurrent(t.win, token) { place(t, to, token: token) }
+        })
     }
 
     /// 실제로 옮기고, 앱이 늦게 반응해서(자바 앱 첫 호출 등) 안 맞으면 잠깐 뒤 한 번 더
@@ -231,7 +221,6 @@ final class Tiler {
 /// 직접 옮길 때 쓰는 테두리: 반투명 테두리가 원래 자리 → 목표로 미끄러진 뒤 실제 창을 옮기고 흐려지며 사라짐
 final class Outline {
     private let panel: NSPanel
-    private var pending: (() -> Void)?
     private var generation = 0
 
     init() {
@@ -248,19 +237,18 @@ final class Outline {
         panel.contentView!.addSubview(box)
     }
 
-    func slide(from: CGRect, to: CGRect, seconds: Double, then done: @escaping () -> Void) {
-        pending?(); pending = done            // 앞 동작이 안 끝났으면 바로 마무리
+    private let motion = SpringMotion()
+
+    func slide(from: CGRect, to: CGRect, then done: @escaping () -> Void) {
         generation += 1; let gen = generation
-        panel.setFrame(Geo.toCocoa(from), display: true)
         panel.alphaValue = 1
+        panel.setFrame(Geo.toCocoa(from), display: true)
         panel.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = seconds
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            panel.animator().setFrame(Geo.toCocoa(to), display: true)
-        }, completionHandler: { [self] in
+        motion.run(step: { [self] p in
+            panel.setFrame(Geo.toCocoa(SpringMotion.lerp(from, to, p).integral), display: true)
+        }, done: { [self] in
+            done()
             guard gen == generation else { return }
-            let d = pending; pending = nil; d?()
             NSAnimationContext.runAnimationGroup({ ctx in ctx.duration = 0.08; panel.animator().alphaValue = 0 },
                                                  completionHandler: { [self] in if gen == generation { panel.orderOut(nil) } })
         })

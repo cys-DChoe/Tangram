@@ -68,6 +68,8 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     private let permButton = NSButton(title: "권한 설정 열기", target: nil, action: nil)
     private let slider = NSSlider(value: 0, minValue: 0, maxValue: 400, target: nil, action: nil)
     private let msLabel = NSTextField(labelWithString: "")
+    private let bounceSlider = NSSlider(value: 0, minValue: -0.3, maxValue: 0.3, target: nil, action: nil)
+    private let bounceLabel = NSTextField(labelWithString: "")
     private let nativeBox = NSButton(checkboxWithTitle: "macOS 기본 타일링 먼저 쓰기 (시스템 애니메이션, 가장 부드러움)", target: nil, action: nil)
     private let liveBox = NSButton(checkboxWithTitle: "직접 옮길 때 테두리 대신 창 자체를 실시간으로 미끄러뜨리기 (앱에 따라 끊길 수 있음)", target: nil, action: nil)
     private let dividerBox = NSButton(checkboxWithTitle: "나란히 붙은 두 창 사이에 중간 바 (끌어서 두 창 크기 같이 조절)", target: nil, action: nil)
@@ -126,8 +128,18 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         slider.target = self; slider.action = #selector(sliderMoved); slider.isContinuous = true
         slider.widthAnchor.constraint(equalToConstant: 260).isActive = true
         msLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        let sRow = NSStackView(views: [NSTextField(labelWithString: "직접 옮길 때 시간"), slider, msLabel]); sRow.spacing = 8
+        let l1 = NSTextField(labelWithString: "스프링 시간"); l1.widthAnchor.constraint(equalToConstant: 90).isActive = true
+        let sRow = NSStackView(views: [l1, slider, msLabel]); sRow.spacing = 8
         stack.addArrangedSubview(sRow)
+        bounceSlider.target = self; bounceSlider.action = #selector(bounceMoved); bounceSlider.isContinuous = true
+        bounceSlider.widthAnchor.constraint(equalToConstant: 260).isActive = true
+        bounceLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        let l2 = NSTextField(labelWithString: "튕김"); l2.widthAnchor.constraint(equalToConstant: 90).isActive = true
+        let bRow = NSStackView(views: [l2, bounceSlider, bounceLabel]); bRow.spacing = 8
+        stack.addArrangedSubview(bRow)
+        let defaults = NSButton(title: "기본 타일링과 같게 (0.24초 · 튕김 0)", target: self, action: #selector(motionDefaults))
+        stack.addArrangedSubview(defaults)
+        stack.addArrangedSubview(note("macOS 기본 타일링 애니메이션을 재 보니 감쇠 스프링이었음. 같은 시스템 스프링(Spring(duration:bounce:))으로 그림."))
         liveBox.target = self; liveBox.action = #selector(toggles)
         stack.addArrangedSubview(liveBox)
         dividerBox.target = self; dividerBox.action = #selector(toggles)
@@ -153,6 +165,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         if !rivals.isEmpty { warn.append("\(rivals.joined(separator: ", ")) 이(가) 켜져 있어서 단축키가 겹칠 수 있음 — 종료하는 걸 권장") }
         failedLabel.stringValue = warn.joined(separator: "\n")
         slider.doubleValue = Prefs.animMs; msLabel.stringValue = Prefs.animMs == 0 ? "즉시" : "\(Int(Prefs.animMs))ms"
+        bounceSlider.doubleValue = Prefs.bounce; bounceLabel.stringValue = String(format: "%.2f", Prefs.bounce)
         nativeBox.state = Prefs.preferNative ? .on : .off
         dividerBox.state = Prefs.divider ? .on : .off
         liveBox.state = Prefs.liveMove ? .on : .off
@@ -168,6 +181,11 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
 
     private func shortcutsChanged() { onShortcutsChanged?(); refresh() }
     @objc private func resetKeys() { RecorderButton.current?.stop(); Prefs.resetShortcuts(); shortcutsChanged() }
+    @objc private func bounceMoved() {
+        Prefs.bounce = (bounceSlider.doubleValue * 20).rounded() / 20
+        bounceLabel.stringValue = String(format: "%.2f", Prefs.bounce)
+    }
+    @objc private func motionDefaults() { Prefs.animMs = Prefs.defaultMs; Prefs.bounce = 0; refresh() }
     @objc private func sliderMoved() {
         Prefs.animMs = (slider.doubleValue / 10).rounded() * 10
         msLabel.stringValue = Prefs.animMs == 0 ? "즉시" : "\(Int(Prefs.animMs))ms"

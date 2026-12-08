@@ -84,14 +84,20 @@ enum Prefs {
     static let store: UserDefaults = Bundle.main.bundleIdentifier == "com.choeyuesub.tangram"
         ? .standard : UserDefaults(suiteName: "com.choeyuesub.tangram")!
 
+    /// 직접 옮길 때 스프링 duration(ms). 기본 240 = macOS 기본 타일링과 가장 비슷
+    static let defaultMs: Double = 240
     static var animMs: Double {
         get {
-            if store.object(forKey: "animMs") == nil {   // 처음엔 예전 Snap 설정 값을 가져옴
-                return UserDefaults(suiteName: "com.choeyuesub.snap")?.object(forKey: "ms") as? Double ?? 150
-            }
-            return store.double(forKey: "animMs")
+            // 0.2.0 부터 스프링 곡선으로 바뀌어서, 예전 값(이징 곡선 기준)은 한 번 기본값으로 맞춤
+            if store.integer(forKey: "curve") < 2 { store.set(defaultMs, forKey: "animMs"); store.set(2, forKey: "curve") }
+            return store.object(forKey: "animMs") as? Double ?? defaultMs
         }
         set { store.set(newValue, forKey: "animMs") }
+    }
+    /// 스프링 탄성 (-0.3 ~ 0.3). 0 = 튕김 없음(기본 타일링과 같음), + 는 살짝 튕김, - 는 더 무르게 멈춤
+    static var bounce: Double {
+        get { store.object(forKey: "bounce") as? Double ?? 0 }
+        set { store.set(newValue, forKey: "bounce") }
     }
     static var preferNative: Bool {
         get { store.object(forKey: "preferNative") as? Bool ?? true }

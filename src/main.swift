@@ -28,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ n: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "square.split.2x2", accessibilityDescription: "Tangram")
+        item.button?.image = tangramIcon()
         let menu = NSMenu(); menu.delegate = self; item.menu = menu
         HotKeys.registerAll(run)
         Divider.shared.start()
@@ -70,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     func updateIcon() {
         let warn = !runningRivals.isEmpty || !AXIsProcessTrusted()
-        item.button?.image = NSImage(systemSymbolName: warn ? "exclamationmark.triangle" : "square.split.2x2", accessibilityDescription: "Tangram")
+        item.button?.image = warn ? NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "Tangram") : tangramIcon()
     }
     @objc func quitRivals() { runningRivals.forEach { $0.terminate() } }
 
@@ -185,3 +185,24 @@ let delegate = AppDelegate()
 app.delegate = delegate
 app.setActivationPolicy(.accessory)
 app.run()
+
+
+/// 메뉴 막대 아이콘: 앱 아이콘처럼 왼쪽 큰 칸 + 오른쪽 위(진하게)·아래(흐리게) 칸 + 두 칸 사이 손잡이 막대(중간 바)
+func tangramIcon() -> NSImage {
+    let W: CGFloat = 21, H: CGFloat = 18
+    let img = NSImage(size: NSSize(width: W, height: H), flipped: false) { _ in
+        let y0: CGFloat = 1.5, top = H - 1.5, gap: CGFloat = 2.4, lw: CGFloat = 8.6, rad: CGFloat = 2.2
+        NSColor.black.set()
+        NSBezierPath(roundedRect: NSRect(x: 0.5, y: y0, width: lw, height: top - y0), xRadius: rad, yRadius: rad).fill()
+        let rx = 0.5 + lw + gap, rw = W - 0.5 - rx, hh = (top - y0 - gap) / 2
+        NSBezierPath(roundedRect: NSRect(x: rx, y: y0 + hh + gap, width: rw, height: hh), xRadius: rad, yRadius: rad).fill()
+        NSColor.black.withAlphaComponent(0.4).set()
+        NSBezierPath(roundedRect: NSRect(x: rx, y: y0, width: rw, height: hh), xRadius: rad, yRadius: rad).fill()
+        NSColor.black.set()
+        NSBezierPath(roundedRect: NSRect(x: 0.5 + lw + gap / 2 - 0.6, y: H / 2 - 3, width: 1.2, height: 6), xRadius: 0.6, yRadius: 0.6).fill()
+        return true
+    }
+    img.isTemplate = true
+    img.accessibilityDescription = "Tangram"
+    return img
+}

@@ -31,6 +31,14 @@ final class Divider: NSObject {
     private var drag: (a: AXUIElement, b: AXUIElement, appA: AXUIElement, appB: AXUIElement, enhA: Bool, enhB: Bool,
                        startMouse: CGPoint, startSeam: CGFloat, fa: CGRect, fb: CGRect)?
     private var lastApplied: CGFloat = .nan
+    // 앱 창에 크기를 쓰는 일은 메인 스레드 밖(axQ)에서. 예전엔 마우스가 움직일 때마다 메인에서 크기·위치를 3~4번 쓰고 기다려서
+    // (느린 앱은 한 번에 20ms 넘음) 바와 커서까지 같이 버벅였음. 지금: 바는 마우스를 바로 따라가고,
+    // 창은 뒤에서 '마지막 위치만' 따라감 (쓰는 동안 밀린 위치는 건너뜀)
+    private let axQ = DispatchQueue(label: "tangram.divider", qos: .userInteractive)
+    private let pendLock = NSLock()
+    private var pendingEdge: CGFloat?          // 다음에 쓸 경계 (pendLock)
+    private var writing = false                // axQ 가 쓰는 중 (pendLock)
+    private var workerLast: CGFloat = .nan     // axQ 전용: 마지막으로 쓴 경계
 
     static let thickness: CGFloat = 26   // 패널 폭 (잡기 쉬운 영역)
     static let minSize: CGFloat = 240    // 창이 이보다 작아지지 않게
@@ -193,6 +201,7 @@ final class Divider: NSObject {
         if enhB { AXUIElementSetAttributeValue(appB, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse) }
         drag = (a, b, appA, appB, enhA, enhB, start ?? Geo.mouseAX(), p.seam, p.first.frame, p.second.frame)
         lastApplied = p.vertical ? p.first.frame.maxX : p.first.frame.maxY
+        axQ.sync { workerLast = lastApplied }
         bar.setState(.dragging)
     }
 
@@ -213,30 +222,79 @@ final class Divider: NSObject {
         guard lo < hi else { return }
         let edge = min(max(startEdge + delta, lo), hi).rounded()
         guard edge != lastApplied else { return }
-        let growingFirst = edge > lastApplied
+        lastApplied = edge
+        p.seam = edge + gap / 2; pair = p
+        place()                                   // 바는 바로 따라감
+        submit(edge)
+    }
+
+    /// 창에 쓸 경계를 넘김. 쓰는 중이면 마지막 값만 남겨 두고, 끝나면 그걸 씀
+    private func submit(_ edge: CGFloat) {
+        pendLock.lock(); pendingEdge = edge
+        let start = !writing; if start { writing = true }
+        pendLock.unlock()
+        guard start, let d = drag, let p = pair else { return }
         let v = p.vertical
+        axQ.async { [weak self] in
+            guard let self else { return }
+            while true {
+                self.pendLock.lock()
+                guard let e = self.pendingEdge else { self.writing = false; self.pendLock.unlock(); return }
+                self.pendingEdge = nil
+                self.pendLock.unlock()
+                let real = Divider.apply(edge: e, last: self.workerLast, d: d, vertical: v)
+                self.workerLast = real
+                if real != e {                        // 최소 크기 때문에 덜 움직였으면 바도 맞춤
+                    DispatchQueue.main.async {
+                        guard var q = self.pair, self.drag != nil else { return }
+                        let gap = (v ? d.fb.minX - d.fa.maxX : d.fb.minY - d.fa.maxY).rounded()
+                        q.seam = real + gap / 2; self.pair = q; self.place()
+                    }
+                }
+            }
+        }
+    }
+
+    /// 두 창에 경계를 씀 (axQ).
+    /// 크롬·음악처럼 크기가 바뀔 때 다시 그리는 데 오래 걸리는 앱은, 쓸 때마다 그 앱이 끝낼 때까지 기다려야 해서
+    /// 두 창을 차례로 쓰면 (앞 창 + 뒤 창 + 다시 읽기) 시간이 다 더해져 버벅였음.
+    /// → 두 창은 서로 다른 앱이니 동시에 씀 (qa, qb). 다 쓴 뒤 줄어든 창이 작아졌을 때(1200pt 아래)만 다시 읽어서 최소 크기에 걸렸는지 확인
+    private static let qa = DispatchQueue(label: "tangram.divider.a", qos: .userInteractive)
+    private static let qb = DispatchQueue(label: "tangram.divider.b", qos: .userInteractive)
+    private static let checkBelow: CGFloat = 1200   // 이보다 작아진 창만 최소 크기에 걸렸는지 확인
+    private static func apply(edge: CGFloat, last: CGFloat,
+                              d: (a: AXUIElement, b: AXUIElement, appA: AXUIElement, appB: AXUIElement, enhA: Bool, enhB: Bool,
+                                  startMouse: CGPoint, startSeam: CGFloat, fa: CGRect, fb: CGRect), vertical v: Bool) -> CGFloat {
+        let gap = (v ? d.fb.minX - d.fa.maxX : d.fb.minY - d.fa.maxY).rounded()
         func len(_ r: CGRect) -> CGFloat { v ? r.width : r.height }
         func sized(_ r: CGRect, _ l: CGFloat) -> CGSize { v ? CGSize(width: l, height: r.height) : CGSize(width: r.width, height: l) }
         func at(_ r: CGRect, _ o: CGFloat) -> CGPoint { v ? CGPoint(x: o, y: r.minY) : CGPoint(x: r.minX, y: o) }
         let aStart = v ? d.fa.minX : d.fa.minY, bEnd = v ? d.fb.maxX : d.fb.maxY
-        // 줄어드는 쪽을 먼저 바꾸고 실제 크기를 다시 읽어서, 최소 크기 때문에 덜 줄어든 만큼 경계를 맞춤
-        var realEdge = edge
-        if growingFirst {
-            AX.setSize(d.b, sized(d.fb, bEnd - (edge + gap)))
-            let bl = AX.frame(d.b).map(len) ?? (bEnd - edge - gap)
-            AX.setPos(d.b, at(d.fb, bEnd - bl))
-            realEdge = bEnd - bl - gap
-            AX.setSize(d.a, sized(d.fa, realEdge - aStart))
-        } else {
-            AX.setSize(d.a, sized(d.fa, edge - aStart))
-            let al = AX.frame(d.a).map(len) ?? (edge - aStart)
-            realEdge = aStart + al
-            AX.setPos(d.b, at(d.fb, realEdge + gap)); AX.setSize(d.b, sized(d.fb, bEnd - realEdge - gap))
+        let base = last.isNaN ? (v ? d.fa.maxX : d.fa.maxY) : last
+        let growA = edge > base
+        let la = edge - aStart, lb = bEnd - edge - gap
+        // 두 창 동시에
+        let g = DispatchGroup()
+        g.enter(); qa.async { AX.setSize(d.a, sized(d.fa, la)); g.leave() }
+        g.enter(); qb.async {
+            if growA { AX.setSize(d.b, sized(d.fb, lb)); AX.setPos(d.b, at(d.fb, edge + gap)) }   // 뒤 창 줄임: 크기 먼저
+            else { AX.setPos(d.b, at(d.fb, edge + gap)); AX.setSize(d.b, sized(d.fb, lb)) }      // 뒤 창 커짐: 위치 먼저
+            g.leave()
         }
-        lastApplied = realEdge
-        let seam = realEdge + gap / 2
-        p.seam = seam; pair = p
-        place()
+        g.wait()
+        // 줄어든 창이 작아졌으면 실제 크기를 다시 읽어서, 최소 크기 때문에 덜 줄어들었으면 다른 창을 거기에 맞춤
+        if growA, lb < checkBelow, let bl = AX.frame(d.b).map(len), abs(bl - lb) >= 1 {
+            AX.setPos(d.b, at(d.fb, bEnd - bl))
+            let real = bEnd - bl - gap
+            AX.setSize(d.a, sized(d.fa, real - aStart))
+            return real
+        }
+        if !growA, la < checkBelow, let al = AX.frame(d.a).map(len), abs(al - la) >= 1 {
+            let real = aStart + al
+            AX.setPos(d.b, at(d.fb, real + gap)); AX.setSize(d.b, sized(d.fb, bEnd - real - gap))
+            return real
+        }
+        return edge
     }
 
     /// 테스트: 경계를 dx 만큼 끌기
@@ -255,6 +313,8 @@ final class Divider: NSObject {
 
     func endDrag() {
         guard let d = drag else { return }
+        axQ.sync {}                                   // 뒤에서 쓰던 마지막 위치까지 다 쓴 뒤에 끝냄
+        workerLast = .nan
         if d.enhA { AXUIElementSetAttributeValue(d.appA, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue) }
         if d.enhB { AXUIElementSetAttributeValue(d.appB, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue) }
         drag = nil

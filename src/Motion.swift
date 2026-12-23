@@ -55,6 +55,7 @@ final class SpringMotion: NSObject {
     private var pendingTick = false
     private var lastTickTimestamp: CFTimeInterval = 0
     private var lastTickTarget: CFTimeInterval = 0
+    private var runID = 0
 
     deinit {
         timer?.cancel()
@@ -88,6 +89,14 @@ final class SpringMotion: NSObject {
         clock = useClock ? FrameClock(start: start, duration: end, maximumFPS: display.maximumFramesPerSecond,
                                       timing: timing, coldStart: !reuseLink, phaseAlign: alignWrites) : nil
         elapsed = 0
+        // 움직이는 중에 모니터가 빠지거나 잠들면 화면 신호(CADisplayLink)가 끊겨 영영 안 끝남
+        // → 끝날 때가 1초 넘게 지났으면 목표로 바로 마무리 (안 그러면 중간 바 탐색이 계속 멈춰 있음)
+        runID += 1
+        let id = runID
+        DispatchQueue.main.asyncAfter(deadline: .now() + end + 1) { [weak self] in
+            guard let self, self.runID == id, self.finish != nil else { return }
+            self.advance(self.end)
+        }
 
         // FrameClock 페이싱이 꺼져 있을 때만 즉시 0 프레임을 그린다(Outline 등).
         // 켜져 있으면 첫 vsync 틱부터 정렬·앵커링해 초반 불규칙 프레임과 2번째 프레임 정지를 막는다.

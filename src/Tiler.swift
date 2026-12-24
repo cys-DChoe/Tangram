@@ -587,6 +587,8 @@ extension Tiler {
         observeAppTermination()
         NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] e in
             guard let self, Prefs.restoreOnDrag else { return }
+            // Mission Slider 가 창을 다른 데스크탑으로 보내려고 만든 신호(표시 'MSMV')는 사람이 끈 게 아님 → 크기를 되돌리지 않음
+            if e.cgEvent?.getIntegerValueField(.eventSourceUserData) == 0x4D534D56 { return }
             switch e.type {
             case .leftMouseDown: self.dragBegan()
             case .leftMouseDragged:
